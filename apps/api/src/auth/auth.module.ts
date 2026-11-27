@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { forwardRef, Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 
 import { UsersModule } from '../users/users.module';
@@ -10,7 +10,7 @@ import { NoopRecoveryNotifier } from './recovery-notifier';
 
 @Module({
   imports: [
-    UsersModule,
+    forwardRef(() => UsersModule),
     JwtModule.register({
       secret: process.env.AUTH_JWT_SECRET ?? 'twohearts-development-only-secret',
     }),

@@ -1,5 +1,12 @@
-import { ForbiddenException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { createSign } from 'node:crypto';
+import {
+  ForbiddenException,
+  forwardRef,
+  Inject,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
+import { createSign, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 import { StoredDrawing } from '../drawings/drawings.repository';
@@ -11,6 +18,7 @@ import {
 } from './app-notification.repository';
 import type { AppNotificationFilter } from './app-notification.schema';
 import {
+  hashFcmToken,
   NOTIFICATION_DEVICE_REPOSITORY,
   NotificationDeviceRepository,
 } from './notification-device.repository';
@@ -50,6 +58,7 @@ export class NotificationsService {
     @Inject(APP_NOTIFICATIONS_REPOSITORY)
     appNotifications?: AppNotificationsRepository,
     @Optional()
+    @Inject(forwardRef(() => UsersService))
     private readonly usersService?: UsersService,
   ) {
     this.appNotifications = appNotifications ?? new InMemoryAppNotificationsRepository();
@@ -193,6 +202,86 @@ export class NotificationsService {
     return { ...result, unreadCount };
   }
 
+  async notifyMoodUpdate(params: {
+    recipientUserId: string;
+    actorUserId: string;
+    coupleId: string;
+    mood: string;
+    message?: string;
+  }) {
+    const actorName = await this.actorLabel(params.actorUserId);
+    const eventId = randomUUID();
+    const isAngry = params.mood === 'angry';
+    const body =
+      formatSnippet(params.message ?? '', 90) ||
+      (isAngry
+        ? 'Tap to enter the Grumpy Arena'
+        : params.mood === 'missing'
+          ? `${actorName} is missing you`
+          : `${actorName} shared a ${params.mood} mood`);
+    const result = await this.appNotifications.createIdempotent({
+      userId: params.recipientUserId,
+      coupleId: params.coupleId,
+      actorUserId: params.actorUserId,
+      kind: 'mood',
+      title: `${actorName} feels ${params.mood}`,
+      body,
+      targetRoute: isAngry ? '/arena' : '/home',
+      targetParams: { mood: params.mood },
+      entityId: eventId,
+      dedupeKey: `mood:${params.actorUserId}:${eventId}`,
+    });
+    const unreadCount = await this.appNotifications.countUnread(params.recipientUserId);
+    return { ...result, unreadCount, actorName, eventId, body };
+  }
+
+  async notifyCoupleInteraction(params: {
+    recipientUserId: string;
+    actorUserId: string;
+    coupleId: string;
+    interactionKind: 'flower' | 'hug' | 'makeup';
+    message?: string;
+  }) {
+    const actorName = await this.actorLabel(params.actorUserId);
+    const eventId = randomUUID();
+    const titles: Record<'flower' | 'hug' | 'makeup', string> = {
+      flower: `${actorName} sent you a rose`,
+      hug: `${actorName} sent you a warm hug`,
+      makeup: `${actorName} offered a peace coffee`,
+    };
+    const defaultBodies: Record<'flower' | 'hug' | 'makeup', string> = {
+      flower: 'Open your Living Room to see it bloom.',
+      hug: 'Open TwoHearts to feel the warmth.',
+      makeup: 'The storm cleared to a sunset.',
+    };
+    const body = formatSnippet(params.message ?? '', 90) || defaultBodies[params.interactionKind];
+    const result = await this.appNotifications.createIdempotent({
+      userId: params.recipientUserId,
+      coupleId: params.coupleId,
+      actorUserId: params.actorUserId,
+      kind: 'interaction',
+      title: titles[params.interactionKind],
+      body,
+      targetRoute: '/home',
+      targetParams: { interaction: params.interactionKind },
+      entityId: eventId,
+      dedupeKey: `interaction:${params.interactionKind}:${eventId}`,
+    });
+    const unreadCount = await this.appNotifications.countUnread(params.recipientUserId);
+    return { ...result, unreadCount, actorName, eventId, body };
+  }
+
+  async verifyOverlayActionDevice(installationId: string, secret: string): Promise<string | null> {
+    const device = await this.devices.findByInstallationId(installationId);
+    if (!device?.overlayActionSecretHash) return null;
+    const expected = Buffer.from(device.overlayActionSecretHash, 'hex');
+    const provided = Buffer.from(hashFcmToken(secret), 'hex');
+    if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) {
+      return null;
+    }
+    return device.userId;
+  }
+
   async registerDevice(userId: string, input: RegisterNotificationDeviceDto) {
     if (!input.overlayOptIn && !input.notificationOptIn) {
       await this.devices.removeInstallation(userId, input.installationId);
@@ -207,6 +296,41 @@ export class NotificationsService {
   }
 
   async sendDrawing(recipientUserId: string, drawing: StoredDrawing): Promise<boolean> {
+    const data = {
+      kind: 'drawing-saved',
+      drawingId: drawing.id,
+      title: drawing.title.slice(0, 80),
+      preview: this.compactPreview(drawing.strokes),
+    };
+    return this.sendFcmDataPayload(recipientUserId, data);
+  }
+
+  async sendMoodCard(
+    recipientUserId: string,
+    payload: {
+      eventId: string;
+      senderName: string;
+      mood: string;
+      pose: string;
+      message: string;
+      actionType?: string;
+    },
+  ): Promise<boolean> {
+    return this.sendFcmDataPayload(recipientUserId, {
+      kind: 'mood-card',
+      eventId: payload.eventId.slice(0, 80),
+      senderName: payload.senderName.slice(0, 80),
+      mood: payload.mood.slice(0, 32),
+      pose: payload.pose.slice(0, 48),
+      message: payload.message.slice(0, 140),
+      actionType: (payload.actionType ?? 'mood').slice(0, 32),
+    });
+  }
+
+  private async sendFcmDataPayload(
+    recipientUserId: string,
+    data: Record<string, string>,
+  ): Promise<boolean> {
     const devices = await this.devices.listForUser(recipientUserId);
     const optedIn = devices.filter((device) => device.overlayOptIn || device.notificationOptIn);
     if (!optedIn.length) return false;
@@ -214,16 +338,10 @@ export class NotificationsService {
     const projectId = await this.projectId();
     const accessToken = await this.getAccessToken();
     if (!projectId || !accessToken) {
-      this.logger.warn('FCM is not configured; drawing remains pending for in-app sync');
+      this.logger.warn('FCM is not configured; payload remains pending for in-app sync');
       return false;
     }
 
-    const data = {
-      kind: 'drawing-saved',
-      drawingId: drawing.id,
-      title: drawing.title.slice(0, 80),
-      preview: this.compactPreview(drawing.strokes),
-    };
     let accepted = false;
     for (const device of optedIn) {
       let response: Response;
@@ -250,7 +368,7 @@ export class NotificationsService {
           },
         );
       } catch {
-        this.logger.warn('FCM transport failed; drawing remains pending for in-app sync');
+        this.logger.warn('FCM transport failed; payload remains pending for in-app sync');
         continue;
       }
       const result = (await response.json().catch(() => ({}))) as {
@@ -266,7 +384,7 @@ export class NotificationsService {
         ) {
           await this.devices.removeInstallationById(device.installationId);
         }
-        this.logger.warn(`FCM rejected a drawing event (${response.status})`);
+        this.logger.warn(`FCM rejected an event (${response.status})`);
       }
     }
     return accepted;

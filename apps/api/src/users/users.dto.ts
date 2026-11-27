@@ -45,11 +45,17 @@ export class UpdateProfileDto {
 
 export class UpdateMoodDto {
   @IsOptional()
-  @IsIn(['romantic', 'happy', 'loved', 'calm', 'sad', 'playful'])
+  @IsIn(['romantic', 'happy', 'loved', 'calm', 'sad', 'playful', 'angry', 'missing'])
   mood?: string;
 
   @IsBoolean()
   shareMood!: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  @Transform(trim)
+  message?: string;
 }
 
 export class SignupDto {

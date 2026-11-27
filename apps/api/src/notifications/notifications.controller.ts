@@ -2,30 +2,41 @@ import {
   Body,
   Controller,
   Delete,
+  forwardRef,
   Get,
+  Inject,
+  Optional,
   Param,
   Patch,
   Post,
   Query,
+  UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 
 import { JwtAccessGuard } from '../auth/auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedRequestUser } from '../auth/auth.types';
+import { CouplesService } from '../couples/couples.service';
 import {
   ListNotificationsDto,
+  OverlayHugDto,
   RegisterNotificationDeviceDto,
   RemoveNotificationDeviceDto,
 } from './notifications.dto';
 import { NotificationsService } from './notifications.service';
 
 @Controller('notifications')
-@UseGuards(JwtAccessGuard)
 export class NotificationsController {
-  constructor(private readonly notifications: NotificationsService) {}
+  constructor(
+    private readonly notifications: NotificationsService,
+    @Optional()
+    @Inject(forwardRef(() => CouplesService))
+    private readonly couplesService?: CouplesService,
+  ) {}
 
   @Get()
+  @UseGuards(JwtAccessGuard)
   async list(@CurrentUser() user: AuthenticatedRequestUser, @Query() query: ListNotificationsDto) {
     return {
       success: true,
@@ -34,6 +45,7 @@ export class NotificationsController {
   }
 
   @Get('unread-count')
+  @UseGuards(JwtAccessGuard)
   async unreadCount(@CurrentUser() user: AuthenticatedRequestUser) {
     return {
       success: true,
@@ -42,6 +54,7 @@ export class NotificationsController {
   }
 
   @Patch(':id/read')
+  @UseGuards(JwtAccessGuard)
   async markRead(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string) {
     return {
       success: true,
@@ -50,6 +63,7 @@ export class NotificationsController {
   }
 
   @Post('read-all')
+  @UseGuards(JwtAccessGuard)
   async markAllRead(@CurrentUser() user: AuthenticatedRequestUser) {
     return {
       success: true,
@@ -58,6 +72,7 @@ export class NotificationsController {
   }
 
   @Post('devices')
+  @UseGuards(JwtAccessGuard)
   async registerDevice(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Body() input: RegisterNotificationDeviceDto,
@@ -69,11 +84,29 @@ export class NotificationsController {
   }
 
   @Delete('devices')
+  @UseGuards(JwtAccessGuard)
   async removeDevice(
     @CurrentUser() user: AuthenticatedRequestUser,
     @Body() input: RemoveNotificationDeviceDto,
   ) {
     await this.notifications.revokeDeviceInstallation(input.installationId, input.token);
     return { success: true, data: { removed: true } };
+  }
+
+  @Post('devices/overlay-hug')
+  async sendOverlayHug(@Body() input: OverlayHugDto) {
+    const userId = await this.notifications.verifyOverlayActionDevice(
+      input.installationId,
+      input.overlayActionSecret,
+    );
+    if (!userId || !this.couplesService) {
+      throw new UnauthorizedException('Overlay action credentials are invalid');
+    }
+    const interaction = await this.couplesService.sendInteraction(
+      { id: userId, email: '' },
+      'hug',
+      'Sent a hug from the lock screen',
+    );
+    return { success: true, data: { interaction } };
   }
 }

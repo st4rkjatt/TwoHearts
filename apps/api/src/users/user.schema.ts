@@ -23,7 +23,10 @@ export class User {
   @Prop({ type: String })
   relationshipStartDate?: string;
 
-  @Prop({ type: String, enum: ['romantic', 'happy', 'loved', 'calm', 'sad', 'playful'] })
+  @Prop({
+    type: String,
+    enum: ['romantic', 'happy', 'loved', 'calm', 'sad', 'playful', 'angry', 'missing'],
+  })
   mood?: string;
 
   @Prop({ type: Boolean, default: false })

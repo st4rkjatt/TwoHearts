@@ -1,13 +1,18 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
+  forwardRef,
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
-import { createHmac, randomInt } from 'node:crypto';
+import { createHmac, randomInt, randomUUID } from 'node:crypto';
 
 import { AuthenticatedRequestUser } from '../auth/auth.types';
+import { MessagesGateway } from '../messages/messages.gateway';
+import { NotificationsService } from '../notifications/notifications.service';
 import { UsersService } from '../users/users.service';
 import { CoupleStatus } from './couple.schema';
 import { COUPLES_REPOSITORY, CouplesRepository, StoredCouple } from './couples.repository';
@@ -49,8 +54,15 @@ function createPairingCode(): string {
 @Injectable()
 export class CouplesService {
   constructor(
+    @Inject(forwardRef(() => UsersService))
     private readonly usersService: UsersService,
     @Inject(COUPLES_REPOSITORY) private readonly repository: CouplesRepository,
+    @Optional()
+    @Inject(forwardRef(() => NotificationsService))
+    private readonly notifications?: NotificationsService,
+    @Optional()
+    @Inject(forwardRef(() => MessagesGateway))
+    private readonly gateway?: MessagesGateway,
   ) {}
 
   async generatePairingCode(currentUser: AuthenticatedRequestUser) {
@@ -138,6 +150,59 @@ export class CouplesService {
       memberIds.map((id) => this.usersService.updateById(id, { coupleId: undefined })),
     );
     return { status: 'unpaired' };
+  }
+
+  async sendInteraction(
+    currentUser: AuthenticatedRequestUser,
+    kind: 'flower' | 'hug' | 'makeup',
+    message?: string,
+  ) {
+    const couple = await this.getMyCouple(currentUser);
+    if (!couple || couple.status !== 'connected' || !couple.partner) {
+      throw new ForbiddenException('Connect with a partner first');
+    }
+    const sender = await this.usersService.findById(currentUser.id);
+    const createdAt = new Date().toISOString();
+    const interactionId = randomUUID();
+    const payload = {
+      interactionId,
+      senderUserId: currentUser.id,
+      senderName: sender.displayName,
+      kind,
+      ...(message ? { message } : {}),
+      createdAt,
+    };
+    this.gateway?.broadcastCoupleInteraction(couple.id, payload);
+    if (this.notifications) {
+      try {
+        const created = await this.notifications.notifyCoupleInteraction({
+          recipientUserId: couple.partner.id,
+          actorUserId: currentUser.id,
+          coupleId: couple.id,
+          interactionKind: kind,
+          message,
+        });
+        if (created.created) {
+          this.gateway?.broadcastNotification(couple.partner.id, {
+            notification: created.notification,
+            unreadCount: created.unreadCount,
+          });
+        }
+        const pose =
+          kind === 'flower' ? 'HappyMakeUp' : kind === 'makeup' ? 'HappyMakeUp' : 'MissingPouting';
+        await this.notifications.sendMoodCard(couple.partner.id, {
+          eventId: created.eventId,
+          senderName: created.actorName,
+          mood: kind === 'hug' ? 'loved' : kind === 'flower' ? 'romantic' : 'calm',
+          pose,
+          message: created.body,
+          actionType: kind,
+        });
+      } catch {
+        // Keep interaction responsive even if push delivery fails.
+      }
+    }
+    return payload;
   }
 
   private async toPublicCouple(couple: StoredCouple, currentUserId: string): Promise<PublicCouple> {

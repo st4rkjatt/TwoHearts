@@ -152,4 +152,64 @@ describe('NotificationsService', () => {
       updatedCount: 1,
     });
   });
+
+  it('verifies overlay action device secrets in constant time and records mood/interaction notifications', async () => {
+    const users = new UsersService(new InMemoryUsersRepository());
+    const rahul = await users.create({
+      email: 'rahul-hug@example.test',
+      passwordHash: 'hash',
+      displayName: 'Rahul',
+      city: 'Delhi',
+    });
+    const priya = await users.create({
+      email: 'priya-hug@example.test',
+      passwordHash: 'hash',
+      displayName: 'Priya',
+      city: 'Mumbai',
+    });
+    const devices = new InMemoryNotificationDeviceRepository();
+    const service = new NotificationsService(
+      devices,
+      new InMemoryAppNotificationsRepository(),
+      users,
+    );
+
+    await service.registerDevice(priya.id, {
+      token: 'fcm-device-token-for-hug-test-0001',
+      installationId: 'install-uuid-hug-000001',
+      overlayOptIn: true,
+      notificationOptIn: true,
+      notificationsEnabled: true,
+      overlayActionSecret: 'super-secret-overlay-action-32bytes',
+    });
+
+    await expect(
+      service.verifyOverlayActionDevice(
+        'install-uuid-hug-000001',
+        'wrong-secret-000000000000000000',
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      service.verifyOverlayActionDevice(
+        'install-uuid-hug-000001',
+        'super-secret-overlay-action-32bytes',
+      ),
+    ).resolves.toBe(priya.id);
+
+    const moodNotif = await service.notifyMoodUpdate({
+      recipientUserId: rahul.id,
+      actorUserId: priya.id,
+      coupleId: 'couple-hug',
+      mood: 'angry',
+    });
+    expect(moodNotif.notification.targetRoute).toBe('/arena');
+
+    const hugNotif = await service.notifyCoupleInteraction({
+      recipientUserId: rahul.id,
+      actorUserId: priya.id,
+      coupleId: 'couple-hug',
+      interactionKind: 'hug',
+    });
+    expect(hugNotif.notification.title).toBe('Priya sent you a warm hug');
+  });
 });

@@ -37,6 +37,27 @@ export class RegisterNotificationDeviceDto {
 
   @IsBoolean()
   notificationsEnabled!: boolean;
+
+  @IsOptional()
+  @IsString()
+  @Length(24, 128)
+  overlayActionSecret?: string;
+}
+
+export class OverlayHugDto {
+  @IsString()
+  @Length(16, 64)
+  @Matches(/^[a-zA-Z0-9-]+$/)
+  installationId!: string;
+
+  @IsString()
+  @Length(24, 128)
+  overlayActionSecret!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  eventId?: string;
 }
 
 export class RemoveNotificationDeviceDto {

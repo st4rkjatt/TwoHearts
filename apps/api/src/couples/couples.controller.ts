@@ -1,10 +1,10 @@
-import { Body, Controller, Delete, Get, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, forwardRef, Get, Inject, Post, UseGuards } from '@nestjs/common';
 
 import { JwtAccessGuard } from '../auth/auth.guard';
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { NotificationsService } from '../notifications/notifications.service';
-import { ConnectPartnerDto } from './couples.dto';
+import { ConnectPartnerDto, SendInteractionDto } from './couples.dto';
 import { CouplesService } from './couples.service';
 
 @Controller('couples')
@@ -12,6 +12,7 @@ import { CouplesService } from './couples.service';
 export class CouplesController {
   constructor(
     private readonly couplesService: CouplesService,
+    @Inject(forwardRef(() => NotificationsService))
     private readonly notifications: NotificationsService,
   ) {}
 
@@ -51,5 +52,18 @@ export class CouplesController {
   @Delete('me')
   async unpair(@CurrentUser() currentUser: AuthenticatedRequestUser) {
     return { success: true, data: await this.couplesService.unpair(currentUser) };
+  }
+
+  @Post('me/interactions')
+  async sendInteraction(
+    @CurrentUser() currentUser: AuthenticatedRequestUser,
+    @Body() input: SendInteractionDto,
+  ) {
+    const interaction = await this.couplesService.sendInteraction(
+      currentUser,
+      input.kind,
+      input.message,
+    );
+    return { success: true, data: { interaction } };
   }
 }

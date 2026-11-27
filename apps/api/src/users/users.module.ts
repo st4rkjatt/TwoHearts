@@ -1,8 +1,11 @@
-import { Module } from '@nestjs/common';
+import { forwardRef, Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { MongooseModule } from '@nestjs/mongoose';
 
 import { JwtAccessGuard } from '../auth/auth.guard';
+import { CouplesModule } from '../couples/couples.module';
+import { MessagesModule } from '../messages/messages.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { User, UserSchema } from './user.schema';
 import {
   InMemoryUsersRepository,
@@ -19,6 +22,9 @@ const mongoImports = process.env.MONGO_URI
 @Module({
   imports: [
     ...mongoImports,
+    forwardRef(() => CouplesModule),
+    forwardRef(() => MessagesModule),
+    forwardRef(() => NotificationsModule),
     JwtModule.register({
       secret: process.env.AUTH_JWT_SECRET ?? 'twohearts-development-only-secret',
     }),

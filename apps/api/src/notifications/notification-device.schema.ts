@@ -12,6 +12,7 @@ export class NotificationDevice {
   @Prop({ required: true, default: false }) overlayOptIn!: boolean;
   @Prop({ required: true, default: false }) notificationOptIn!: boolean;
   @Prop({ required: true, default: false }) notificationsEnabled!: boolean;
+  @Prop({ type: String, select: false }) overlayActionSecretHash?: string;
 }
 
 export const NotificationDeviceSchema = SchemaFactory.createForClass(NotificationDevice);

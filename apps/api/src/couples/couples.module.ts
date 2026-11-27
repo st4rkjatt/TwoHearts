@@ -1,6 +1,7 @@
-import { Module } from '@nestjs/common';
+import { forwardRef, Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 
+import { MessagesModule } from '../messages/messages.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { UsersModule } from '../users/users.module';
 import { Couple, CoupleSchema } from './couple.schema';
@@ -22,7 +23,12 @@ const mongoImports = process.env.MONGO_URI
   : [];
 
 @Module({
-  imports: [...mongoImports, UsersModule, NotificationsModule],
+  imports: [
+    ...mongoImports,
+    forwardRef(() => UsersModule),
+    forwardRef(() => NotificationsModule),
+    forwardRef(() => MessagesModule),
+  ],
   controllers: [CouplesController],
   providers: [
     InMemoryCouplesRepository,

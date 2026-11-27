@@ -1,7 +1,8 @@
-import { Module } from '@nestjs/common';
+import { forwardRef, Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 
 import { AuthModule } from '../auth/auth.module';
+import { CouplesModule } from '../couples/couples.module';
 import { UsersModule } from '../users/users.module';
 import {
   APP_NOTIFICATIONS_REPOSITORY,
@@ -31,7 +32,12 @@ const mongoImports = process.env.MONGO_URI
   : [];
 
 @Module({
-  imports: [...mongoImports, AuthModule, UsersModule],
+  imports: [
+    ...mongoImports,
+    forwardRef(() => AuthModule),
+    forwardRef(() => UsersModule),
+    forwardRef(() => CouplesModule),
+  ],
   controllers: [NotificationsController],
   providers: [
     InMemoryNotificationDeviceRepository,

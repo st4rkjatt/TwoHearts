@@ -254,4 +254,103 @@ describe('MessagesGateway', () => {
 
     expect(emitted).toEqual(['drawing:live:reset', 'drawing:live:start', 'drawing:live:append']);
   });
+
+  it('supports Grumpy Arena join_arena, pillow/paper-plane actions, and Make Up resolution', async () => {
+    const users = new UsersService(new InMemoryUsersRepository());
+    const couples = new CouplesService(users, new InMemoryCouplesRepository());
+    const rahul = await users.create({
+      email: 'rahul-arena@example.test',
+      passwordHash: 'hash',
+      displayName: 'Rahul',
+      city: 'Delhi',
+    });
+    const priya = await users.create({
+      email: 'priya-arena@example.test',
+      passwordHash: 'hash',
+      displayName: 'Priya',
+      city: 'Mumbai',
+    });
+    const outsider = await users.create({
+      email: 'outsider-arena@example.test',
+      passwordHash: 'hash',
+      displayName: 'Outsider',
+      city: 'Pune',
+    });
+    await users.updateById(priya.id, { mood: 'angry', shareMood: true });
+    const code = await couples.generatePairingCode({ id: rahul.id, email: rahul.email });
+    const couple = await couples.connect({ id: priya.id, email: priya.email }, code.pairingCode);
+
+    const gateway = new MessagesGateway({} as JwtService, couples, users);
+    const makeSocket = (userId: string) => {
+      const rooms = new Set<string>([`socket-${userId}`]);
+      const socket = {
+        id: `socket-${userId}`,
+        data: { userId },
+        rooms,
+        join: jest.fn(async (room: string) => void rooms.add(room)),
+        leave: jest.fn(async (room: string) => void rooms.delete(room)),
+        to: jest.fn(() => ({ emit: jest.fn() })),
+      } as unknown as Socket & { data: { userId?: string; activeArenaCoupleId?: string } };
+      return socket;
+    };
+
+    const rahulSock = makeSocket(rahul.id);
+    const priyaSock = makeSocket(priya.id);
+    const outsiderSock = makeSocket(outsider.id);
+    const sockets = [rahulSock, priyaSock];
+    const emitted: Array<{ room: string; event: string; payload: unknown }> = [];
+
+    (gateway as unknown as { server: unknown }).server = {
+      in: jest.fn((room: string) => ({
+        fetchSockets: jest.fn(async () => sockets.filter((sock) => sock.rooms.has(room))),
+      })),
+      to: jest.fn((room: string) => ({
+        emit: jest.fn((event: string, payload: unknown) => {
+          emitted.push({ room, event, payload });
+        }),
+      })),
+    };
+
+    await expect(gateway.joinArena(outsiderSock)).resolves.toEqual({ ok: false });
+
+    const priyaJoined = await gateway.joinArena(priyaSock);
+    expect(priyaJoined).toMatchObject({
+      ok: true,
+      coupleId: couple.id,
+      activeUserIds: [priya.id],
+      moodByUserId: { [priya.id]: 'angry' },
+    });
+
+    const rahulJoined = await gateway.joinArena(rahulSock);
+    expect(rahulJoined).toMatchObject({
+      ok: true,
+      coupleId: couple.id,
+    });
+    expect((rahulJoined as { activeUserIds?: string[] }).activeUserIds).toEqual(
+      expect.arrayContaining([priya.id, rahul.id]),
+    );
+
+    const pillowRes = await gateway.handleArenaAction(priyaSock, { action: 'throw_pillow' });
+    expect(pillowRes).toMatchObject({
+      ok: true,
+      event: { action: 'throw_pillow', senderUserId: priya.id, resolved: false },
+    });
+    expect(
+      emitted.some(
+        (entry) =>
+          entry.room === `couple:${couple.id}:arena` &&
+          entry.event === 'arena_action' &&
+          (entry.payload as { action?: string }).action === 'throw_pillow',
+      ),
+    ).toBe(true);
+
+    const coffeeRes = await gateway.handleArenaAction(rahulSock, { action: 'offer_coffee' });
+    expect(coffeeRes).toMatchObject({
+      ok: true,
+      event: { action: 'offer_coffee', senderUserId: rahul.id, resolved: true },
+    });
+    expect((await users.findById(priya.id)).mood).toBe('calm');
+    expect(emitted.some((entry) => entry.event === 'arena_resolved')).toBe(true);
+    expect(emitted.some((entry) => entry.event === 'mood:updated')).toBe(true);
+  });
 });

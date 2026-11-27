@@ -16,9 +16,15 @@ export type StoredNotificationDevice = {
   overlayOptIn: boolean;
   notificationOptIn: boolean;
   notificationsEnabled: boolean;
+  overlayActionSecretHash?: string;
 };
 
-export type RegisterNotificationDevice = Omit<StoredNotificationDevice, 'id' | 'tokenHash'>;
+export type RegisterNotificationDevice = Omit<
+  StoredNotificationDevice,
+  'id' | 'tokenHash' | 'overlayActionSecretHash'
+> & {
+  overlayActionSecret?: string;
+};
 
 export function hashFcmToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
@@ -26,6 +32,7 @@ export function hashFcmToken(token: string): string {
 
 export interface NotificationDeviceRepository {
   register(input: RegisterNotificationDevice): Promise<StoredNotificationDevice>;
+  findByInstallationId(installationId: string): Promise<StoredNotificationDevice | undefined>;
   listForUser(userId: string): Promise<StoredNotificationDevice[]>;
   removeInstallation(userId: string, installationId: string): Promise<void>;
   removeInstallationWithToken(installationId: string, token: string): Promise<void>;
@@ -45,6 +52,9 @@ function toStored(
     overlayOptIn: raw.overlayOptIn === true,
     notificationOptIn: raw.notificationOptIn === true,
     notificationsEnabled: raw.notificationsEnabled === true,
+    ...(typeof raw.overlayActionSecretHash === 'string' && raw.overlayActionSecretHash
+      ? { overlayActionSecretHash: raw.overlayActionSecretHash }
+      : {}),
   };
 }
 
@@ -54,13 +64,18 @@ export class InMemoryNotificationDeviceRepository implements NotificationDeviceR
 
   async register(input: RegisterNotificationDevice) {
     const tokenHash = hashFcmToken(input.token);
+    const { overlayActionSecret, ...rest } = input;
     const current = [...this.devices.values()].find(
       (item) => item.installationId === input.installationId || item.tokenHash === tokenHash,
     );
+    const overlayActionSecretHash = overlayActionSecret
+      ? hashFcmToken(overlayActionSecret)
+      : current?.overlayActionSecretHash;
     const device: StoredNotificationDevice = {
       id: current?.id ?? randomUUID(),
-      ...input,
+      ...rest,
       tokenHash,
+      ...(overlayActionSecretHash ? { overlayActionSecretHash } : {}),
     };
     for (const [id, item] of this.devices) {
       if (item.installationId === input.installationId || item.tokenHash === tokenHash) {
@@ -69,6 +84,10 @@ export class InMemoryNotificationDeviceRepository implements NotificationDeviceR
     }
     this.devices.set(device.id, device);
     return device;
+  }
+
+  async findByInstallationId(installationId: string) {
+    return [...this.devices.values()].find((item) => item.installationId === installationId);
   }
 
   async listForUser(userId: string) {
@@ -105,21 +124,34 @@ export class MongoNotificationDeviceRepository implements NotificationDeviceRepo
 
   async register(input: RegisterNotificationDevice) {
     const tokenHash = hashFcmToken(input.token);
+    const { overlayActionSecret, ...rest } = input;
     const value = await this.model
       .findOneAndUpdate(
         { $or: [{ installationId: input.installationId }, { tokenHash }] },
         {
           $set: {
-            ...input,
+            ...rest,
             tokenHash,
+            ...(overlayActionSecret
+              ? { overlayActionSecretHash: hashFcmToken(overlayActionSecret) }
+              : {}),
           },
         },
         { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true },
       )
-      .select('+token +tokenHash')
+      .select('+token +tokenHash +overlayActionSecretHash')
       .lean()
       .exec();
     return toStored(value);
+  }
+
+  async findByInstallationId(installationId: string) {
+    const value = await this.model
+      .findOne({ installationId })
+      .select('+token +tokenHash +overlayActionSecretHash')
+      .lean()
+      .exec();
+    return value ? toStored(value) : undefined;
   }
 
   async listForUser(userId: string) {

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { forwardRef, Inject, Injectable, Optional } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import {
   ConnectedSocket,
@@ -7,17 +7,42 @@ import {
   WebSocketGateway,
   WebSocketServer,
 } from '@nestjs/websockets';
+import { randomUUID } from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
 
 import { CouplesService } from '../couples/couples.service';
 import { AuthTokenPayload } from '../auth/auth.types';
+import { UsersService } from '../users/users.service';
 import { StoredMessage } from './messages.repository';
+
+export type ArenaActionType =
+  | 'throw_pillow'
+  | 'throw_paper_plane'
+  | 'offer_coffee'
+  | 'accept_makeup'
+  | 'tap_foot'
+  | 'hold_flag';
+
+const VALID_ARENA_ACTIONS = new Set<ArenaActionType>([
+  'throw_pillow',
+  'throw_paper_plane',
+  'offer_coffee',
+  'accept_makeup',
+  'tap_foot',
+  'hold_flag',
+]);
+
+type ArenaActionMessage = {
+  action?: unknown;
+  clientActionId?: unknown;
+};
 
 type AuthenticatedSocket = Socket & {
   data: {
     userId?: string;
     activeDrawingStreamId?: string;
     activeDrawingCoupleId?: string;
+    activeArenaCoupleId?: string;
     drawingQueue?: Promise<unknown>;
   };
 };
@@ -62,9 +87,25 @@ function validPoints(value: unknown): value is Array<{ x: number; y: number }> {
 })
 export class MessagesGateway {
   @WebSocketServer() private server!: Server;
+  private readonly arenaLastActions = new Map<
+    string,
+    {
+      actionId: string;
+      senderUserId: string;
+      targetUserId?: string;
+      action: ArenaActionType;
+      resolved: boolean;
+      timestamp: string;
+    }
+  >();
+
   constructor(
     private readonly jwtService: JwtService,
+    @Inject(forwardRef(() => CouplesService))
     private readonly couplesService: CouplesService,
+    @Optional()
+    @Inject(forwardRef(() => UsersService))
+    private readonly usersService?: UsersService,
   ) {}
 
   afterInit(server: Server): void {
@@ -161,13 +202,127 @@ export class MessagesGateway {
     const userId = client.data.userId;
     const streamId = client.data.activeDrawingStreamId;
     const coupleId = client.data.activeDrawingCoupleId;
+    const arenaCoupleId = client.data.activeArenaCoupleId;
     client.data.activeDrawingStreamId = undefined;
     client.data.activeDrawingCoupleId = undefined;
-    if (!userId || !coupleId || !this.server) return;
-    if (streamId) {
-      this.server.to(this.drawingRoom(coupleId)).emit('drawing:partner:left', { userId, streamId });
+    client.data.activeArenaCoupleId = undefined;
+    if (userId && coupleId && this.server) {
+      if (streamId) {
+        this.server
+          .to(this.drawingRoom(coupleId))
+          .emit('drawing:partner:left', { userId, streamId });
+      }
+      void this.emitDrawingPresence(coupleId);
     }
-    void this.emitDrawingPresence(coupleId);
+    if (userId && arenaCoupleId && this.server) {
+      void this.emitArenaState(arenaCoupleId);
+    }
+  }
+
+  @SubscribeMessage('join_arena')
+  async joinArena(@ConnectedSocket() client: AuthenticatedSocket) {
+    const userId = client.data.userId;
+    if (!userId) return { ok: false };
+    const couple = await this.couplesService.getMyCouple({ id: userId, email: '' });
+    if (!couple || couple.status !== 'connected' || couple.memberCount !== 2) {
+      return { ok: false };
+    }
+    const arenaRoom = this.arenaRoom(couple.id);
+    await client.join(arenaRoom);
+    await client.join(this.room(couple.id));
+    client.data.activeArenaCoupleId = couple.id;
+    const state = await this.emitArenaState(couple.id, userId, client);
+    return { ok: true, ...state };
+  }
+
+  @SubscribeMessage('leave_arena')
+  async leaveArena(@ConnectedSocket() client: AuthenticatedSocket) {
+    const userId = client.data.userId;
+    if (!userId) return { ok: false };
+    const couple = await this.couplesService.getMyCouple({ id: userId, email: '' });
+    const coupleId = couple?.id ?? client.data.activeArenaCoupleId;
+    client.data.activeArenaCoupleId = undefined;
+    if (coupleId) {
+      await client.leave(this.arenaRoom(coupleId));
+      await this.emitArenaState(coupleId);
+    }
+    return { ok: true };
+  }
+
+  @SubscribeMessage('arena_action')
+  async handleArenaAction(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() message: ArenaActionMessage,
+  ) {
+    const userId = client.data.userId;
+    if (!userId) return { ok: false };
+    const action = typeof message?.action === 'string' ? message.action : '';
+    if (!VALID_ARENA_ACTIONS.has(action as ArenaActionType)) return { ok: false };
+    const typedAction = action as ArenaActionType;
+    const couple = await this.couplesService.getMyCouple({ id: userId, email: '' });
+    if (!couple || couple.status !== 'connected' || couple.memberCount !== 2) {
+      return { ok: false };
+    }
+    const arenaRoom = this.arenaRoom(couple.id);
+    if (!client.rooms.has(arenaRoom) && client.data.activeArenaCoupleId !== couple.id) {
+      return { ok: false };
+    }
+
+    const clientActionId =
+      typeof message?.clientActionId === 'string' &&
+      /^[a-zA-Z0-9_-]{1,64}$/.test(message.clientActionId)
+        ? message.clientActionId
+        : undefined;
+    const resolved = typedAction === 'offer_coffee' || typedAction === 'accept_makeup';
+    const event = {
+      actionId: clientActionId ?? randomUUID(),
+      coupleId: couple.id,
+      senderUserId: userId,
+      ...(couple.partner?.id ? { targetUserId: couple.partner.id } : {}),
+      action: typedAction,
+      resolved,
+      timestamp: new Date().toISOString(),
+    };
+
+    if (resolved) {
+      this.arenaLastActions.delete(couple.id);
+      const resetUserIds = [userId, ...(couple.partner?.id ? [couple.partner.id] : [])];
+      if (this.usersService) {
+        await Promise.all(
+          resetUserIds.map(async (memberId) => {
+            try {
+              const member = await this.usersService?.findById(memberId);
+              if (member?.mood === 'angry') {
+                await this.usersService?.updateById(memberId, {
+                  mood: 'calm',
+                  shareMood: member.shareMood,
+                });
+                if (member.shareMood) {
+                  this.broadcastMoodUpdate(couple.id, {
+                    userId: memberId,
+                    mood: 'calm',
+                    shareMood: true,
+                    displayName: member.displayName,
+                    updatedAt: new Date().toISOString(),
+                  });
+                }
+              }
+            } catch {
+              // Keep resolution atomic in socket layer even if profile lookup misses.
+            }
+          }),
+        );
+      }
+      this.server?.to(arenaRoom).emit('arena_action', event);
+      this.server?.to(this.room(couple.id)).emit('arena_action', event);
+      this.server?.to(arenaRoom).emit('arena_resolved', event);
+      this.server?.to(this.room(couple.id)).emit('arena_resolved', event);
+      return { ok: true, event };
+    }
+
+    this.arenaLastActions.set(couple.id, event);
+    this.server?.to(arenaRoom).emit('arena_action', event);
+    return { ok: true, event };
   }
 
   @SubscribeMessage('drawing:stroke:start')
@@ -254,6 +409,81 @@ export class MessagesGateway {
 
   broadcastNotificationRead(userId: string, payload: unknown): void {
     this.server?.to(this.userRoom(userId)).emit('notification:read', payload);
+  }
+
+  broadcastMoodUpdate(
+    coupleId: string,
+    payload: {
+      userId: string;
+      mood?: string;
+      shareMood: boolean;
+      displayName: string;
+      message?: string;
+      updatedAt: string;
+    },
+  ): void {
+    this.server?.to(this.room(coupleId)).emit('mood:updated', payload);
+    this.server?.to(this.arenaRoom(coupleId)).emit('mood:updated', payload);
+  }
+
+  broadcastCoupleInteraction(
+    coupleId: string,
+    payload: {
+      interactionId: string;
+      senderUserId: string;
+      senderName: string;
+      kind: 'flower' | 'hug' | 'makeup';
+      message?: string;
+      createdAt: string;
+    },
+  ): void {
+    this.server?.to(this.room(coupleId)).emit('couple:interaction', payload);
+  }
+
+  private async emitArenaState(
+    coupleId: string,
+    joiningUserId?: string,
+    joiningClient?: AuthenticatedSocket,
+  ) {
+    const activeUsers = new Set<string>();
+    if (this.server) {
+      const sockets = await this.server.in(this.arenaRoom(coupleId)).fetchSockets();
+      for (const sock of sockets) {
+        if (typeof sock.data.userId === 'string' && sock.data.activeArenaCoupleId === coupleId) {
+          activeUsers.add(sock.data.userId);
+        }
+      }
+      if (joiningUserId && joiningClient?.data.activeArenaCoupleId === coupleId) {
+        activeUsers.add(joiningUserId);
+      }
+    } else if (joiningUserId) {
+      activeUsers.add(joiningUserId);
+    }
+
+    const activeUserIds = [...activeUsers];
+    const moodByUserId: Record<string, string> = {};
+    if (this.usersService) {
+      await Promise.all(
+        activeUserIds.map(async (uid) => {
+          try {
+            const member = await this.usersService?.findById(uid);
+            if (member?.shareMood && member.mood) {
+              moodByUserId[uid] = member.mood;
+            }
+          } catch {
+            // Ignore missing lookup in transient state.
+          }
+        }),
+      );
+    }
+    const payload = {
+      coupleId,
+      activeUserIds,
+      moodByUserId,
+      lastAction: this.arenaLastActions.get(coupleId) ?? null,
+    };
+    this.server?.to(this.arenaRoom(coupleId)).emit('arena_state', payload);
+    return payload;
   }
 
   async isUserDrawing(userId: string, coupleId: string): Promise<boolean> {
@@ -355,6 +585,10 @@ export class MessagesGateway {
 
   private drawingRoom(coupleId: string): string {
     return `couple:${coupleId}:drawing`;
+  }
+
+  private arenaRoom(coupleId: string): string {
+    return `couple:${coupleId}:arena`;
   }
 
   private userRoom(userId: string): string {
