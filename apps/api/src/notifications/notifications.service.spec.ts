@@ -1,3 +1,8 @@
+import { ForbiddenException } from '@nestjs/common';
+
+import { InMemoryUsersRepository } from '../users/users.repository';
+import { UsersService } from '../users/users.service';
+import { InMemoryAppNotificationsRepository } from './app-notification.repository';
 import { InMemoryNotificationDeviceRepository } from './notification-device.repository';
 import { NotificationsService } from './notifications.service';
 
@@ -43,5 +48,108 @@ describe('NotificationsService', () => {
       service.registerDevice('user-1', { ...input, overlayOptIn: false, notificationOptIn: false }),
     ).resolves.toEqual({ registered: false });
     expect(await repository.listForUser('user-1')).toHaveLength(0);
+  });
+
+  it('produces valid bounded JSON previews up to 10 downsampled strokes within 2800 chars', () => {
+    const service = new NotificationsService(new InMemoryNotificationDeviceRepository());
+    const strokes = Array.from({ length: 12 }, (_, strokeIndex) => ({
+      color: strokeIndex % 2 === 0 ? '#B94F73' : '#4E7659',
+      width: 6,
+      points: Array.from({ length: 60 }, (_, pointIndex) => ({
+        x: pointIndex / 59,
+        y: strokeIndex / 11,
+      })),
+    }));
+    const raw = service.compactPreview(strokes);
+    expect(raw.length).toBeLessThanOrEqual(2800);
+    const parsed = JSON.parse(raw) as Array<{ points: Array<{ x: number; y: number }> }>;
+    expect(parsed.length).toBeGreaterThan(4);
+    expect(parsed.length).toBeLessThanOrEqual(10);
+    expect(parsed[0]?.points[0]).toEqual({ x: 0, y: 0 });
+    expect(parsed[0]?.points.at(-1)).toEqual({ x: 1, y: 0 });
+  });
+
+  it('creates deduped inbox notifications with snippets, enforces ownership, and tracks unread counts', async () => {
+    const users = new UsersService(new InMemoryUsersRepository());
+    const rahul = await users.create({
+      email: 'rahul@example.test',
+      passwordHash: 'hash',
+      displayName: 'Rahul',
+      city: 'Delhi',
+    });
+    const priya = await users.create({
+      email: 'priya@example.test',
+      passwordHash: 'hash',
+      displayName: 'Priya',
+      city: 'Mumbai',
+    });
+    const service = new NotificationsService(
+      new InMemoryNotificationDeviceRepository(),
+      new InMemoryAppNotificationsRepository(),
+      users,
+    );
+
+    const drawFirst = await service.notifyDrawingSaved({
+      recipientUserId: priya.id,
+      actorUserId: rahul.id,
+      coupleId: 'couple-1',
+      drawingId: 'draw-1',
+      title: 'Morning heart',
+    });
+    const drawDup = await service.notifyDrawingSaved({
+      recipientUserId: priya.id,
+      actorUserId: rahul.id,
+      coupleId: 'couple-1',
+      drawingId: 'draw-1',
+      title: 'Morning heart',
+    });
+    expect(drawFirst.created).toBe(true);
+    expect(drawDup.created).toBe(false);
+    expect(drawFirst.notification).toMatchObject({
+      kind: 'drawing',
+      title: 'Rahul sent a drawing',
+      body: 'Morning heart',
+      targetRoute: '/drawing',
+      targetParams: { drawingId: 'draw-1', source: 'notification' },
+    });
+
+    const longNote = `I miss you Priya ${'❤️ '.repeat(40)}`;
+    const noteRes = await service.notifyMessageSent({
+      recipientUserId: priya.id,
+      actorUserId: rahul.id,
+      coupleId: 'couple-1',
+      messageId: 'msg-1',
+      kind: 'love-note',
+      content: longNote,
+    });
+    expect(noteRes.notification.title).toBe('Rahul sent a love note');
+    expect(noteRes.notification.body.length).toBeLessThanOrEqual(90);
+    expect(noteRes.notification.body.endsWith('…')).toBe(true);
+    expect(noteRes.unreadCount).toBe(2);
+
+    expect((await service.listInbox(priya.id, 20, 'drawing')).notifications).toHaveLength(1);
+    expect((await service.listInbox(priya.id, 20, 'notes')).notifications).toHaveLength(1);
+
+    await expect(
+      service.markNotificationRead(rahul.id, noteRes.notification.id),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    const afterOpenDrawing = await service.markDrawingNotificationRead(priya.id, 'draw-1');
+    expect(afterOpenDrawing).toBe(1);
+
+    const readNote = await service.markNotificationRead(priya.id, noteRes.notification.id);
+    expect(readNote.unreadCount).toBe(0);
+    expect(readNote.notification.readAt).toBeInstanceOf(Date);
+
+    await service.notifyPartnerConnected({
+      recipientUserId: priya.id,
+      actorUserId: rahul.id,
+      coupleId: 'couple-1',
+    });
+    expect(await service.unreadCount(priya.id)).toBe(1);
+    expect(await service.markAllNotificationsRead(priya.id)).toEqual({
+      unreadCount: 0,
+      updatedCount: 1,
+    });
   });
 });

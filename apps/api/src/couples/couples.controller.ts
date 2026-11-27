@@ -3,13 +3,17 @@ import { Body, Controller, Delete, Get, Post, UseGuards } from '@nestjs/common';
 import { JwtAccessGuard } from '../auth/auth.guard';
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
+import { NotificationsService } from '../notifications/notifications.service';
 import { ConnectPartnerDto } from './couples.dto';
 import { CouplesService } from './couples.service';
 
 @Controller('couples')
 @UseGuards(JwtAccessGuard)
 export class CouplesController {
-  constructor(private readonly couplesService: CouplesService) {}
+  constructor(
+    private readonly couplesService: CouplesService,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   @Post('pairing-code')
   async createPairingCode(@CurrentUser() currentUser: AuthenticatedRequestUser) {
@@ -21,9 +25,21 @@ export class CouplesController {
     @CurrentUser() currentUser: AuthenticatedRequestUser,
     @Body() input: ConnectPartnerDto,
   ) {
+    const couple = await this.couplesService.connect(currentUser, input.pairingCode);
+    if (couple.partner?.id) {
+      try {
+        await this.notifications.notifyPartnerConnected({
+          recipientUserId: couple.partner.id,
+          actorUserId: currentUser.id,
+          coupleId: couple.id,
+        });
+      } catch {
+        // Pairing remains successful even if inbox notification creation fails.
+      }
+    }
     return {
       success: true,
-      data: { couple: await this.couplesService.connect(currentUser, input.pairingCode) },
+      data: { couple },
     };
   }
 

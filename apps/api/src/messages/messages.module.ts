@@ -3,6 +3,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 
 import { AuthModule } from '../auth/auth.module';
 import { CouplesModule } from '../couples/couples.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { Message, MessageSchema } from './message.schema';
 import {
   InMemoryMessagesRepository,
@@ -24,7 +25,7 @@ const mongoImports = process.env.MONGO_URI
   : [];
 
 @Module({
-  imports: [...mongoImports, AuthModule, CouplesModule],
+  imports: [...mongoImports, AuthModule, CouplesModule, NotificationsModule],
   controllers: [MessagesController],
   providers: [
     InMemoryMessagesRepository,

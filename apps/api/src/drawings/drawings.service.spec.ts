@@ -52,7 +52,7 @@ describe('DrawingsService', () => {
     const sent = await service.create(auth(a), input);
     expect(sent).toMatchObject({
       duplicate: false,
-      drawing: { deliveryStatus: 'pending', strokes: input.strokes },
+      drawing: { deliveryStatus: 'pending', strokes: input.strokes, openCount: 0 },
     });
     expect(await service.create(auth(a), input)).toMatchObject({
       duplicate: true,
@@ -62,13 +62,35 @@ describe('DrawingsService', () => {
     await expect(service.markDelivered(auth(a), sent.drawing.id)).rejects.toBeInstanceOf(
       ForbiddenException,
     );
-    expect(await service.markDelivered(auth(b), sent.drawing.id)).toMatchObject({
+    const deliveredFirst = await service.markDelivered(auth(b), sent.drawing.id, {
+      channel: 'fcm',
+      overlayOutcome: 'hidden_keyguard',
+    });
+    expect(deliveredFirst).toMatchObject({
       deliveryStatus: 'delivered',
       deliveredAt: expect.any(Date),
+      deliveryChannel: 'fcm',
+      overlayOutcome: 'hidden_keyguard',
     });
-    expect(await service.markOpened(auth(b), sent.drawing.id)).toMatchObject({
+    const deliveredRetry = await service.markDelivered(auth(b), sent.drawing.id, {
+      channel: 'history_sync',
+    });
+    expect(deliveredRetry.deliveredAt?.getTime()).toBe(deliveredFirst.deliveredAt?.getTime());
+    expect(deliveredRetry.deliveryChannel).toBe('fcm');
+
+    expect(
+      await service.markOpened(auth(b), sent.drawing.id, { source: 'notification' }),
+    ).toMatchObject({
       openedAt: expect.any(Date),
+      openSource: 'notification',
+      openCount: 1,
     });
+    expect(await service.markOpened(auth(b), sent.drawing.id, { source: 'history' })).toMatchObject(
+      {
+        openSource: 'notification',
+        openCount: 2,
+      },
+    );
     expect(await service.markDismissed(auth(b), sent.drawing.id)).toMatchObject({
       openedAt: expect.any(Date),
       dismissedAt: expect.any(Date),
@@ -76,6 +98,62 @@ describe('DrawingsService', () => {
     await expect(service.markDismissed(auth(a), sent.drawing.id)).rejects.toBeInstanceOf(
       ForbiddenException,
     );
+  });
+
+  it('backfills delivery on dismiss, computes couple analytics, and recovers from duplicate-key race', async () => {
+    const { service, a, b, c, auth, input } = await setup();
+    const sent = await service.create(auth(a), input);
+    const dismissed = await service.markDismissed(auth(b), sent.drawing.id, {
+      overlayOutcome: 'blocked_os',
+    });
+    expect(dismissed).toMatchObject({
+      deliveryStatus: 'delivered',
+      deliveredAt: expect.any(Date),
+      dismissedAt: expect.any(Date),
+      overlayOutcome: 'blocked_os',
+    });
+
+    const analytics = await service.getAnalytics(auth(a));
+    expect(analytics).toMatchObject({
+      total: 1,
+      pendingCount: 0,
+      deliveredCount: 1,
+      openedCount: 0,
+      dismissedCount: 1,
+      byOverlayOutcome: { blocked_os: 1 },
+    });
+    expect(await service.getAnalytics(auth(c))).toMatchObject({ total: 0 });
+
+    const racingRepository = new InMemoryDrawingsRepository();
+    const users = new UsersService(new InMemoryUsersRepository());
+    const couples = new CouplesService(users, new InMemoryCouplesRepository());
+    const owner = await users.create({
+      email: 'race-a@example.test',
+      passwordHash: 'test-hash',
+      displayName: 'Race A',
+      city: 'City',
+    });
+    const partner = await users.create({
+      email: 'race-b@example.test',
+      passwordHash: 'test-hash',
+      displayName: 'Race B',
+      city: 'City',
+    });
+    const code = await couples.generatePairingCode({ id: owner.id, email: owner.email });
+    await couples.connect({ id: partner.id, email: partner.email }, code.pairingCode);
+    const raceService = new DrawingsService(couples, racingRepository);
+    const firstSave = await raceService.create({ id: owner.id, email: owner.email }, input);
+    jest
+      .spyOn(racingRepository, 'findByClientId')
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(firstSave.drawing);
+    jest.spyOn(racingRepository, 'create').mockRejectedValueOnce({ code: 11000 });
+    await expect(
+      raceService.create({ id: owner.id, email: owner.email }, input),
+    ).resolves.toMatchObject({
+      duplicate: true,
+      drawing: { id: firstSave.drawing.id },
+    });
   });
 
   it('prevents cross-couple access and oversized drawings', async () => {

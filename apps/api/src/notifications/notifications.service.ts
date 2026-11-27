@@ -1,13 +1,19 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { createSign } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 import { StoredDrawing } from '../drawings/drawings.repository';
+import { UsersService } from '../users/users.service';
+import {
+  APP_NOTIFICATIONS_REPOSITORY,
+  AppNotificationsRepository,
+  InMemoryAppNotificationsRepository,
+} from './app-notification.repository';
+import type { AppNotificationFilter } from './app-notification.schema';
 import {
   NOTIFICATION_DEVICE_REPOSITORY,
   NotificationDeviceRepository,
 } from './notification-device.repository';
-import { Inject } from '@nestjs/common';
 import { RegisterNotificationDeviceDto } from './notifications.dto';
 
 type ServiceAccount = {
@@ -22,17 +28,170 @@ function encode(value: unknown): string {
   return Buffer.from(JSON.stringify(value)).toString('base64url');
 }
 
+function formatSnippet(raw: string, maxLength = 90): string {
+  const normalized = raw.replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  if (normalized.length <= maxLength) return normalized;
+  return `${normalized.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
 @Injectable()
 export class NotificationsService {
   private readonly logger = new Logger(NotificationsService.name);
   private cachedCredentials?: ServiceAccount;
   private cachedAccessToken?: { token: string; expiresAt: number };
   private tokenRequest?: Promise<string | undefined>;
+  private readonly appNotifications: AppNotificationsRepository;
 
   constructor(
     @Inject(NOTIFICATION_DEVICE_REPOSITORY)
     private readonly devices: NotificationDeviceRepository,
-  ) {}
+    @Optional()
+    @Inject(APP_NOTIFICATIONS_REPOSITORY)
+    appNotifications?: AppNotificationsRepository,
+    @Optional()
+    private readonly usersService?: UsersService,
+  ) {
+    this.appNotifications = appNotifications ?? new InMemoryAppNotificationsRepository();
+  }
+
+  private async actorLabel(actorUserId: string): Promise<string> {
+    if (!this.usersService) return 'Your partner';
+    try {
+      const actor = await this.usersService.findById(actorUserId);
+      return actor.displayName?.trim() || 'Your partner';
+    } catch {
+      return 'Your partner';
+    }
+  }
+
+  async listInbox(userId: string, limit = 30, filter: AppNotificationFilter = 'all') {
+    return this.appNotifications.listForUser(userId, Math.min(50, Math.max(1, limit)), filter);
+  }
+
+  async unreadCount(userId: string) {
+    return this.appNotifications.countUnread(userId);
+  }
+
+  async markNotificationRead(userId: string, id: string) {
+    const result = await this.appNotifications.markRead(userId, id, new Date());
+    if (!result.notification) {
+      throw new ForbiddenException('Notification is not available');
+    }
+    return { notification: result.notification, unreadCount: result.unreadCount };
+  }
+
+  async markAllNotificationsRead(userId: string) {
+    return this.appNotifications.markAllRead(userId, new Date());
+  }
+
+  async markDrawingNotificationRead(userId: string, drawingId: string) {
+    return this.appNotifications.markReadByEntity(userId, 'drawing', drawingId, new Date());
+  }
+
+  async deleteDrawingNotifications(drawingId: string) {
+    return this.appNotifications.deleteByEntity('drawing', drawingId);
+  }
+
+  async notifyDrawingSaved(params: {
+    recipientUserId: string;
+    actorUserId: string;
+    coupleId: string;
+    drawingId: string;
+    title: string;
+  }) {
+    const actorName = await this.actorLabel(params.actorUserId);
+    const snippet = formatSnippet(params.title, 80) || 'A little sketch';
+    const result = await this.appNotifications.createIdempotent({
+      userId: params.recipientUserId,
+      coupleId: params.coupleId,
+      actorUserId: params.actorUserId,
+      kind: 'drawing',
+      title: `${actorName} sent a drawing`,
+      body: snippet,
+      targetRoute: '/drawing',
+      targetParams: { drawingId: params.drawingId, source: 'notification' },
+      entityId: params.drawingId,
+      dedupeKey: `drawing:${params.drawingId}`,
+    });
+    const unreadCount = await this.appNotifications.countUnread(params.recipientUserId);
+    return { ...result, unreadCount };
+  }
+
+  async notifyMessageSent(params: {
+    recipientUserId: string;
+    actorUserId: string;
+    coupleId: string;
+    messageId: string;
+    kind: 'chat' | 'love-note';
+    content: string;
+  }) {
+    const actorName = await this.actorLabel(params.actorUserId);
+    const isLoveNote = params.kind === 'love-note';
+    const snippet = formatSnippet(params.content, 90);
+    const result = await this.appNotifications.createIdempotent({
+      userId: params.recipientUserId,
+      coupleId: params.coupleId,
+      actorUserId: params.actorUserId,
+      kind: isLoveNote ? 'love-note' : 'chat',
+      title: isLoveNote ? `${actorName} sent a love note` : `${actorName} sent a message`,
+      body: snippet || (isLoveNote ? 'Open Love Notes to read it' : 'Open Chat to read it'),
+      targetRoute: '/chat',
+      targetParams: { kind: params.kind, messageId: params.messageId },
+      entityId: params.messageId,
+      dedupeKey: `message:${params.messageId}`,
+    });
+    const unreadCount = await this.appNotifications.countUnread(params.recipientUserId);
+    return { ...result, unreadCount };
+  }
+
+  async notifyMessageReaction(params: {
+    recipientUserId: string;
+    actorUserId: string;
+    coupleId: string;
+    messageId: string;
+    emoji: string;
+    messageContent: string;
+  }) {
+    const actorName = await this.actorLabel(params.actorUserId);
+    const snippet = formatSnippet(params.messageContent, 60);
+    const result = await this.appNotifications.createIdempotent({
+      userId: params.recipientUserId,
+      coupleId: params.coupleId,
+      actorUserId: params.actorUserId,
+      kind: 'reaction',
+      title: `${actorName} reacted ${params.emoji}`,
+      body: snippet ? `On "${snippet}"` : 'Open Chat to view reaction',
+      targetRoute: '/chat',
+      targetParams: { kind: 'chat', messageId: params.messageId },
+      entityId: params.messageId,
+      dedupeKey: `reaction:${params.messageId}:${params.actorUserId}:${params.emoji}`,
+    });
+    const unreadCount = await this.appNotifications.countUnread(params.recipientUserId);
+    return { ...result, unreadCount };
+  }
+
+  async notifyPartnerConnected(params: {
+    recipientUserId: string;
+    actorUserId: string;
+    coupleId: string;
+  }) {
+    const actorName = await this.actorLabel(params.actorUserId);
+    const result = await this.appNotifications.createIdempotent({
+      userId: params.recipientUserId,
+      coupleId: params.coupleId,
+      actorUserId: params.actorUserId,
+      kind: 'pairing',
+      title: `${actorName} connected with you`,
+      body: 'Your private space for two is ready.',
+      targetRoute: '/home',
+      targetParams: {},
+      entityId: params.coupleId,
+      dedupeKey: `pairing:${params.coupleId}`,
+    });
+    const unreadCount = await this.appNotifications.countUnread(params.recipientUserId);
+    return { ...result, unreadCount };
+  }
 
   async registerDevice(userId: string, input: RegisterNotificationDeviceDto) {
     if (!input.overlayOptIn && !input.notificationOptIn) {
@@ -113,21 +272,46 @@ export class NotificationsService {
     return accepted;
   }
 
-  private compactPreview(strokes: Array<Record<string, unknown>>): string {
-    const preview = strokes.slice(0, 4).map((stroke) => {
-      const points = Array.isArray(stroke.points) ? stroke.points : [];
-      return {
+  compactPreview(strokes: Array<Record<string, unknown>>): string {
+    const maxBytes = 2800;
+    const sampled: Array<{
+      color: string;
+      width: number;
+      points: Array<{ x: number; y: number }>;
+    }> = [];
+    for (const stroke of strokes.slice(0, 10)) {
+      const rawPoints = Array.isArray(stroke.points) ? stroke.points : [];
+      const cleanPoints = rawPoints.flatMap((raw) => {
+        if (!raw || typeof raw !== 'object') return [];
+        const point = raw as Record<string, unknown>;
+        if (typeof point.x !== 'number' || typeof point.y !== 'number') return [];
+        if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return [];
+        return [
+          {
+            x: Math.round(Math.min(1, Math.max(0, point.x)) * 1000) / 1000,
+            y: Math.round(Math.min(1, Math.max(0, point.y)) * 1000) / 1000,
+          },
+        ];
+      });
+      if (!cleanPoints.length) continue;
+      const maxPerStroke = 16;
+      const step =
+        cleanPoints.length <= maxPerStroke
+          ? 1
+          : Math.ceil((cleanPoints.length - 1) / (maxPerStroke - 1));
+      const downsampled = cleanPoints.filter(
+        (_, index) => index % step === 0 || index === cleanPoints.length - 1,
+      );
+      const next = {
         color: typeof stroke.color === 'string' ? stroke.color.slice(0, 16) : '#B94F73',
         width: typeof stroke.width === 'number' ? Math.min(12, Math.max(1, stroke.width)) : 3,
-        points: points.slice(0, 18).flatMap((raw) => {
-          if (!raw || typeof raw !== 'object') return [];
-          const point = raw as Record<string, unknown>;
-          if (typeof point.x !== 'number' || typeof point.y !== 'number') return [];
-          return [{ x: Math.min(1, Math.max(0, point.x)), y: Math.min(1, Math.max(0, point.y)) }];
-        }),
+        points: downsampled.slice(0, maxPerStroke),
       };
-    });
-    return JSON.stringify(preview).slice(0, 2800);
+      const candidate = JSON.stringify([...sampled, next]);
+      if (candidate.length > maxBytes) break;
+      sampled.push(next);
+    }
+    return JSON.stringify(sampled);
   }
 
   private async projectId(): Promise<string | undefined> {

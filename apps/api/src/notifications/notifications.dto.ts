@@ -1,4 +1,23 @@
-import { IsBoolean, IsString, Length, Matches, MaxLength } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  IsBoolean,
+  IsIn,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Length,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
+
+import type { AppNotificationFilter } from './app-notification.schema';
+
+export class ListNotificationsDto {
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(1) @Max(50) limit?: number;
+  @IsOptional() @IsIn(['all', 'unread', 'drawing', 'notes']) filter?: AppNotificationFilter;
+}
 
 export class RegisterNotificationDeviceDto {
   @IsString()

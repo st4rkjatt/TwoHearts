@@ -143,11 +143,23 @@ describe('MessagesGateway', () => {
     };
     const a = makeSocket(first.id);
     const b = makeSocket(second.id);
+    const sockets = [a.socket, b.socket];
+    const serverEmit = jest.fn();
+    (gateway as unknown as { server: unknown }).server = {
+      in: jest.fn((room: string) => ({
+        fetchSockets: jest.fn(async () => sockets.filter((sock) => sock.rooms.has(room))),
+      })),
+      to: jest.fn(() => ({ emit: serverEmit })),
+    };
     await expect(gateway.joinDrawing(a.socket, { streamId: 'rahul-session' })).resolves.toEqual({
       ok: true,
+      partnerOnline: false,
+      activeUserIds: [first.id],
     });
     await expect(gateway.joinDrawing(b.socket, { streamId: 'priya-session' })).resolves.toEqual({
       ok: true,
+      partnerOnline: true,
+      activeUserIds: [first.id, second.id],
     });
 
     await expect(

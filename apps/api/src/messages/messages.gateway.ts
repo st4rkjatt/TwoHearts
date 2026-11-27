@@ -123,13 +123,19 @@ export class MessagesGateway {
     const room = this.drawingRoom(couple.id);
     const previousStreamId = client.data.activeDrawingStreamId;
     if (previousStreamId && previousStreamId !== streamId) {
-      client.to(room).emit('drawing:live:reset', { userId, streamId: previousStreamId });
+      client.to(room).emit('drawing:partner:left', { userId, streamId: previousStreamId });
     }
     await client.join(room);
+    await client.join(this.room(couple.id));
     client.data.activeDrawingStreamId = streamId;
     client.data.activeDrawingCoupleId = couple.id;
     client.to(room).emit('drawing:sync-request', { requesterUserId: userId });
-    return { ok: true };
+    const activeUserIds = await this.emitDrawingPresence(couple.id, userId, client);
+    return {
+      ok: true,
+      partnerOnline: activeUserIds.some((id) => id !== userId),
+      activeUserIds,
+    };
   }
 
   @SubscribeMessage('drawing:leave')
@@ -137,14 +143,17 @@ export class MessagesGateway {
     const userId = client.data.userId;
     if (!userId) return { ok: false };
     const couple = await this.couplesService.getMyCouple({ id: userId, email: '' });
-    if (couple) {
-      const room = this.drawingRoom(couple.id);
-      const streamId = client.data.activeDrawingStreamId;
-      if (streamId) client.to(room).emit('drawing:live:reset', { userId, streamId });
-      await client.leave(room);
-    }
+    const fallbackCoupleId = client.data.activeDrawingCoupleId;
+    const coupleId = couple?.id ?? fallbackCoupleId;
+    const streamId = client.data.activeDrawingStreamId;
     client.data.activeDrawingStreamId = undefined;
     client.data.activeDrawingCoupleId = undefined;
+    if (coupleId) {
+      const room = this.drawingRoom(coupleId);
+      if (streamId) client.to(room).emit('drawing:partner:left', { userId, streamId });
+      await client.leave(room);
+      await this.emitDrawingPresence(coupleId);
+    }
     return { ok: true };
   }
 
@@ -152,8 +161,13 @@ export class MessagesGateway {
     const userId = client.data.userId;
     const streamId = client.data.activeDrawingStreamId;
     const coupleId = client.data.activeDrawingCoupleId;
-    if (!userId || !streamId || !coupleId || !this.server) return;
-    this.server.to(this.drawingRoom(coupleId)).emit('drawing:live:reset', { userId, streamId });
+    client.data.activeDrawingStreamId = undefined;
+    client.data.activeDrawingCoupleId = undefined;
+    if (!userId || !coupleId || !this.server) return;
+    if (streamId) {
+      this.server.to(this.drawingRoom(coupleId)).emit('drawing:partner:left', { userId, streamId });
+    }
+    void this.emitDrawingPresence(coupleId);
   }
 
   @SubscribeMessage('drawing:stroke:start')
@@ -198,6 +212,48 @@ export class MessagesGateway {
 
   broadcastDrawing(coupleId: string, drawing: unknown): void {
     this.server?.to(this.room(coupleId)).emit('drawing:created', drawing);
+  }
+
+  broadcastDrawingDeleted(coupleId: string, drawingId: string): void {
+    this.server?.to(this.room(coupleId)).emit('drawing:deleted', { id: drawingId });
+  }
+
+  private async emitDrawingPresence(
+    coupleId: string,
+    joiningUserId?: string,
+    joiningClient?: AuthenticatedSocket,
+  ): Promise<string[]> {
+    const activeUsers = new Set<string>();
+    if (this.server) {
+      const sockets = await this.server.in(this.drawingRoom(coupleId)).fetchSockets();
+      for (const sock of sockets) {
+        if (
+          typeof sock.data.userId === 'string' &&
+          typeof sock.data.activeDrawingStreamId === 'string' &&
+          sock.data.activeDrawingCoupleId === coupleId
+        ) {
+          activeUsers.add(sock.data.userId);
+        }
+      }
+      if (joiningUserId && joiningClient?.data.activeDrawingStreamId) {
+        activeUsers.add(joiningUserId);
+      }
+      const activeUserIds = [...activeUsers];
+      const payload = { coupleId, activeUserIds };
+      this.server.to(this.room(coupleId)).emit('drawing:presence', payload);
+      this.server.to(this.drawingRoom(coupleId)).emit('drawing:presence', payload);
+      return activeUserIds;
+    }
+    if (joiningUserId) activeUsers.add(joiningUserId);
+    return [...activeUsers];
+  }
+
+  broadcastNotification(userId: string, payload: unknown): void {
+    this.server?.to(this.userRoom(userId)).emit('notification:created', payload);
+  }
+
+  broadcastNotificationRead(userId: string, payload: unknown): void {
+    this.server?.to(this.userRoom(userId)).emit('notification:read', payload);
   }
 
   async isUserDrawing(userId: string, coupleId: string): Promise<boolean> {
@@ -266,6 +322,9 @@ export class MessagesGateway {
           width: value.width,
           points: value.points,
           ...(value.eraser === true ? { eraser: true } : {}),
+          ...(typeof value.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(value.id)
+            ? { id: value.id }
+            : {}),
         },
       };
     } else if (kind === 'append') {

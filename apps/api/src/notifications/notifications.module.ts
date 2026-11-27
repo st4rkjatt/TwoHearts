@@ -2,6 +2,13 @@ import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 
 import { AuthModule } from '../auth/auth.module';
+import { UsersModule } from '../users/users.module';
+import {
+  APP_NOTIFICATIONS_REPOSITORY,
+  InMemoryAppNotificationsRepository,
+  MongoAppNotificationsRepository,
+} from './app-notification.repository';
+import { AppNotification, AppNotificationSchema } from './app-notification.schema';
 import {
   InMemoryNotificationDeviceRepository,
   MongoNotificationDeviceRepository,
@@ -14,14 +21,17 @@ import { NotificationsService } from './notifications.service';
 const mongoImports = process.env.MONGO_URI
   ? [
       MongooseModule.forFeature(
-        [{ name: NotificationDevice.name, schema: NotificationDeviceSchema }],
+        [
+          { name: NotificationDevice.name, schema: NotificationDeviceSchema },
+          { name: AppNotification.name, schema: AppNotificationSchema },
+        ],
         'DATABASE_CONNECTION',
       ),
     ]
   : [];
 
 @Module({
-  imports: [...mongoImports, AuthModule],
+  imports: [...mongoImports, AuthModule, UsersModule],
   controllers: [NotificationsController],
   providers: [
     InMemoryNotificationDeviceRepository,
@@ -35,6 +45,19 @@ const mongoImports = process.env.MONGO_URI
       useFactory: (
         memory: InMemoryNotificationDeviceRepository,
         mongo?: MongoNotificationDeviceRepository,
+      ) => mongo ?? memory,
+    },
+    InMemoryAppNotificationsRepository,
+    ...(process.env.MONGO_URI ? [MongoAppNotificationsRepository] : []),
+    {
+      provide: APP_NOTIFICATIONS_REPOSITORY,
+      inject: [
+        InMemoryAppNotificationsRepository,
+        ...(process.env.MONGO_URI ? [MongoAppNotificationsRepository] : []),
+      ],
+      useFactory: (
+        memory: InMemoryAppNotificationsRepository,
+        mongo?: MongoAppNotificationsRepository,
       ) => mongo ?? memory,
     },
     NotificationsService,

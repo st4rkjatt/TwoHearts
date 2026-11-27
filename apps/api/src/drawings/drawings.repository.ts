@@ -1,9 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { isValidObjectId, Model } from 'mongoose';
 import { randomUUID } from 'node:crypto';
 
-import { Drawing, DrawingDocument, DrawingStatus } from './drawing.schema';
+import {
+  Drawing,
+  DrawingDeliveryChannel,
+  DrawingDocument,
+  DrawingOpenSource,
+  DrawingOverlayOutcome,
+  DrawingStatus,
+} from './drawing.schema';
 
 export const DRAWINGS_REPOSITORY = Symbol('DRAWINGS_REPOSITORY');
 export type StoredDrawing = {
@@ -19,11 +26,43 @@ export type StoredDrawing = {
   deliveredAt?: Date;
   openedAt?: Date;
   dismissedAt?: Date;
+  deliveryChannel?: DrawingDeliveryChannel;
+  overlayOutcome?: DrawingOverlayOutcome;
+  openSource?: DrawingOpenSource;
+  openCount: number;
 };
 export type CreateDrawing = Omit<
   StoredDrawing,
-  'id' | 'deliveryStatus' | 'createdAt' | 'deliveredAt'
+  | 'id'
+  | 'deliveryStatus'
+  | 'createdAt'
+  | 'deliveredAt'
+  | 'openedAt'
+  | 'dismissedAt'
+  | 'deliveryChannel'
+  | 'overlayOutcome'
+  | 'openSource'
+  | 'openCount'
 >;
+export type DeliveryUpdateMeta = {
+  channel?: DrawingDeliveryChannel;
+  overlayOutcome?: DrawingOverlayOutcome;
+};
+export type OpenedUpdateMeta = {
+  source?: DrawingOpenSource;
+};
+export type DismissedUpdateMeta = {
+  overlayOutcome?: DrawingOverlayOutcome;
+};
+export type DrawingAnalyticsSummary = {
+  total: number;
+  pendingCount: number;
+  deliveredCount: number;
+  openedCount: number;
+  dismissedCount: number;
+  byChannel: Record<DrawingDeliveryChannel, number>;
+  byOverlayOutcome: Record<DrawingOverlayOutcome, number>;
+};
 export interface DrawingsRepository {
   findByClientId(
     coupleId: string,
@@ -33,9 +72,37 @@ export interface DrawingsRepository {
   create(input: CreateDrawing): Promise<StoredDrawing>;
   list(coupleId: string, limit: number): Promise<StoredDrawing[]>;
   findById(id: string): Promise<StoredDrawing | undefined>;
-  markDelivered(id: string, now: Date): Promise<StoredDrawing | undefined>;
-  markOpened(id: string, now: Date): Promise<StoredDrawing | undefined>;
-  markDismissed(id: string, now: Date): Promise<StoredDrawing | undefined>;
+  markDelivered(
+    id: string,
+    now: Date,
+    meta?: DeliveryUpdateMeta,
+  ): Promise<StoredDrawing | undefined>;
+  markOpened(id: string, now: Date, meta?: OpenedUpdateMeta): Promise<StoredDrawing | undefined>;
+  markDismissed(
+    id: string,
+    now: Date,
+    meta?: DismissedUpdateMeta,
+  ): Promise<StoredDrawing | undefined>;
+  deleteById(id: string): Promise<boolean>;
+  getAnalytics(coupleId: string): Promise<DrawingAnalyticsSummary>;
+}
+
+function emptyAnalytics(): DrawingAnalyticsSummary {
+  return {
+    total: 0,
+    pendingCount: 0,
+    deliveredCount: 0,
+    openedCount: 0,
+    dismissedCount: 0,
+    byChannel: { socket: 0, fcm: 0, history_sync: 0 },
+    byOverlayOutcome: {
+      shown: 0,
+      hidden_keyguard: 0,
+      blocked_permission: 0,
+      blocked_os: 0,
+      not_attempted: 0,
+    },
+  };
 }
 
 function toStored(value: DrawingDocument | Record<string, unknown>): StoredDrawing {
@@ -50,9 +117,19 @@ function toStored(value: DrawingDocument | Record<string, unknown>): StoredDrawi
     clientDrawingId: String(raw.clientDrawingId),
     deliveryStatus: raw.deliveryStatus as DrawingStatus,
     createdAt: raw.createdAt instanceof Date ? raw.createdAt : new Date(0),
+    openCount: typeof raw.openCount === 'number' ? raw.openCount : 0,
     ...(raw.deliveredAt instanceof Date ? { deliveredAt: raw.deliveredAt } : {}),
     ...(raw.openedAt instanceof Date ? { openedAt: raw.openedAt } : {}),
     ...(raw.dismissedAt instanceof Date ? { dismissedAt: raw.dismissedAt } : {}),
+    ...(typeof raw.deliveryChannel === 'string'
+      ? { deliveryChannel: raw.deliveryChannel as DrawingDeliveryChannel }
+      : {}),
+    ...(typeof raw.overlayOutcome === 'string'
+      ? { overlayOutcome: raw.overlayOutcome as DrawingOverlayOutcome }
+      : {}),
+    ...(typeof raw.openSource === 'string'
+      ? { openSource: raw.openSource as DrawingOpenSource }
+      : {}),
   };
 }
 
@@ -73,6 +150,7 @@ export class InMemoryDrawingsRepository implements DrawingsRepository {
       id: randomUUID(),
       deliveryStatus: 'pending',
       createdAt: new Date(),
+      openCount: 0,
     };
     this.drawings.set(drawing.id, drawing);
     return drawing;
@@ -86,31 +164,66 @@ export class InMemoryDrawingsRepository implements DrawingsRepository {
   async findById(id: string) {
     return this.drawings.get(id);
   }
-  async markDelivered(id: string, now: Date) {
+  async markDelivered(id: string, now: Date, meta?: DeliveryUpdateMeta) {
     const drawing = this.drawings.get(id);
     if (!drawing) return undefined;
-    const updated = { ...drawing, deliveryStatus: 'delivered' as const, deliveredAt: now };
-    this.drawings.set(id, updated);
-    return updated;
-  }
-  async markOpened(id: string, now: Date) {
-    const drawing = this.drawings.get(id);
-    if (!drawing) return undefined;
-    const updated = {
+    const deliveredAt =
+      drawing.deliveredAt && drawing.deliveredAt.getTime() < now.getTime()
+        ? drawing.deliveredAt
+        : now;
+    const updated: StoredDrawing = {
       ...drawing,
-      deliveryStatus: 'delivered' as const,
-      deliveredAt: drawing.deliveredAt ?? now,
-      openedAt: drawing.openedAt ?? now,
+      deliveryStatus: 'delivered',
+      deliveredAt,
+      ...(meta?.channel ? { deliveryChannel: meta.channel } : {}),
+      ...(meta?.overlayOutcome ? { overlayOutcome: meta.overlayOutcome } : {}),
     };
     this.drawings.set(id, updated);
     return updated;
   }
-  async markDismissed(id: string, now: Date) {
+  async markOpened(id: string, now: Date, meta?: OpenedUpdateMeta) {
     const drawing = this.drawings.get(id);
     if (!drawing) return undefined;
-    const updated = { ...drawing, dismissedAt: drawing.dismissedAt ?? now };
+    const updated: StoredDrawing = {
+      ...drawing,
+      deliveryStatus: 'delivered',
+      deliveredAt: drawing.deliveredAt ?? now,
+      openedAt: drawing.openedAt ?? now,
+      openCount: (drawing.openCount ?? 0) + 1,
+      ...(meta?.source ? { openSource: meta.source } : {}),
+    };
     this.drawings.set(id, updated);
     return updated;
+  }
+  async markDismissed(id: string, now: Date, meta?: DismissedUpdateMeta) {
+    const drawing = this.drawings.get(id);
+    if (!drawing) return undefined;
+    const updated: StoredDrawing = {
+      ...drawing,
+      deliveryStatus: 'delivered',
+      deliveredAt: drawing.deliveredAt ?? now,
+      dismissedAt: drawing.dismissedAt ?? now,
+      ...(meta?.overlayOutcome ? { overlayOutcome: meta.overlayOutcome } : {}),
+    };
+    this.drawings.set(id, updated);
+    return updated;
+  }
+  async deleteById(id: string) {
+    return this.drawings.delete(id);
+  }
+  async getAnalytics(coupleId: string): Promise<DrawingAnalyticsSummary> {
+    const summary = emptyAnalytics();
+    for (const drawing of this.drawings.values()) {
+      if (drawing.coupleId !== coupleId) continue;
+      summary.total += 1;
+      if (drawing.deliveryStatus === 'pending') summary.pendingCount += 1;
+      else summary.deliveredCount += 1;
+      if (drawing.openedAt) summary.openedCount += 1;
+      if (drawing.dismissedAt) summary.dismissedCount += 1;
+      if (drawing.deliveryChannel) summary.byChannel[drawing.deliveryChannel] += 1;
+      if (drawing.overlayOutcome) summary.byOverlayOutcome[drawing.overlayOutcome] += 1;
+    }
+    return summary;
   }
 }
 
@@ -139,36 +252,92 @@ export class MongoDrawingsRepository implements DrawingsRepository {
     return values.map(toStored);
   }
   async findById(id: string) {
+    if (!isValidObjectId(id)) return undefined;
     const value = await this.model.findById(id).lean().exec();
     return value ? toStored(value) : undefined;
   }
-  async markDelivered(id: string, now: Date) {
+  async markDelivered(id: string, now: Date, meta?: DeliveryUpdateMeta) {
+    if (!isValidObjectId(id)) return undefined;
+    const setFields: Record<string, unknown> = { deliveryStatus: 'delivered' };
+    if (meta?.channel) setFields.deliveryChannel = meta.channel;
+    if (meta?.overlayOutcome) setFields.overlayOutcome = meta.overlayOutcome;
+    const value = await this.model
+      .findOneAndUpdate({ _id: id }, { $set: setFields, $min: { deliveredAt: now } }, { new: true })
+      .lean()
+      .exec();
+    return value ? toStored(value) : undefined;
+  }
+  async markOpened(id: string, now: Date, meta?: OpenedUpdateMeta) {
+    if (!isValidObjectId(id)) return undefined;
+    const setFields: Record<string, unknown> = { deliveryStatus: 'delivered' };
+    if (meta?.source) setFields.openSource = meta.source;
     const value = await this.model
       .findOneAndUpdate(
         { _id: id },
-        { $set: { deliveryStatus: 'delivered' }, $min: { deliveredAt: now } },
+        {
+          $set: setFields,
+          $min: { deliveredAt: now, openedAt: now },
+          $inc: { openCount: 1 },
+        },
         { new: true },
       )
       .lean()
       .exec();
     return value ? toStored(value) : undefined;
   }
-  async markOpened(id: string, now: Date) {
+  async markDismissed(id: string, now: Date, meta?: DismissedUpdateMeta) {
+    if (!isValidObjectId(id)) return undefined;
+    const setFields: Record<string, unknown> = { deliveryStatus: 'delivered' };
+    if (meta?.overlayOutcome) setFields.overlayOutcome = meta.overlayOutcome;
     const value = await this.model
       .findOneAndUpdate(
         { _id: id },
-        { $set: { deliveryStatus: 'delivered' }, $min: { deliveredAt: now, openedAt: now } },
+        { $set: setFields, $min: { deliveredAt: now, dismissedAt: now } },
         { new: true },
       )
       .lean()
       .exec();
     return value ? toStored(value) : undefined;
   }
-  async markDismissed(id: string, now: Date) {
-    const value = await this.model
-      .findOneAndUpdate({ _id: id }, { $min: { dismissedAt: now } }, { new: true })
+  async deleteById(id: string) {
+    if (!isValidObjectId(id)) return false;
+    const result = await this.model.deleteOne({ _id: id }).exec();
+    return (result.deletedCount ?? 0) > 0;
+  }
+  async getAnalytics(coupleId: string): Promise<DrawingAnalyticsSummary> {
+    const records = await this.model
+      .find(
+        { coupleId },
+        {
+          deliveryStatus: 1,
+          openedAt: 1,
+          dismissedAt: 1,
+          deliveryChannel: 1,
+          overlayOutcome: 1,
+        },
+      )
       .lean()
       .exec();
-    return value ? toStored(value) : undefined;
+    const summary = emptyAnalytics();
+    for (const record of records) {
+      summary.total += 1;
+      if (record.deliveryStatus === 'pending') summary.pendingCount += 1;
+      else summary.deliveredCount += 1;
+      if (record.openedAt) summary.openedCount += 1;
+      if (record.dismissedAt) summary.dismissedCount += 1;
+      if (
+        typeof record.deliveryChannel === 'string' &&
+        record.deliveryChannel in summary.byChannel
+      ) {
+        summary.byChannel[record.deliveryChannel as DrawingDeliveryChannel] += 1;
+      }
+      if (
+        typeof record.overlayOutcome === 'string' &&
+        record.overlayOutcome in summary.byOverlayOutcome
+      ) {
+        summary.byOverlayOutcome[record.overlayOutcome as DrawingOverlayOutcome] += 1;
+      }
+    }
+    return summary;
   }
 }

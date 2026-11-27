@@ -2,10 +2,19 @@ import { BadRequestException, ForbiddenException, Inject, Injectable } from '@ne
 
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { CouplesService } from '../couples/couples.service';
-import { CreateDrawingDto } from './drawing.dto';
-import { DRAWINGS_REPOSITORY, DrawingsRepository } from './drawings.repository';
+import {
+  CreateDrawingDto,
+  MarkDrawingDeliveredDto,
+  MarkDrawingDismissedDto,
+  MarkDrawingOpenedDto,
+} from './drawing.dto';
+import { DRAWINGS_REPOSITORY, DrawingsRepository, StoredDrawing } from './drawings.repository';
 
 const MAX_DRAWING_BYTES = 200 * 1024;
+
+function isDuplicateKeyError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: number }).code === 11000;
+}
 
 @Injectable()
 export class DrawingsService {
@@ -20,6 +29,18 @@ export class DrawingsService {
       throw new ForbiddenException('Connect with a partner to share drawings');
     }
     return couple;
+  }
+
+  private async requireRecipientDrawing(
+    user: AuthenticatedRequestUser,
+    id: string,
+  ): Promise<StoredDrawing> {
+    const couple = await this.coupleFor(user);
+    const drawing = await this.repository.findById(id);
+    if (!drawing || drawing.coupleId !== couple.id || drawing.senderUserId === user.id) {
+      throw new ForbiddenException('Drawing is not available to this partner');
+    }
+    return drawing;
   }
 
   async create(user: AuthenticatedRequestUser, input: CreateDrawingDto) {
@@ -39,13 +60,25 @@ export class DrawingsService {
       input.clientDrawingId,
     );
     if (existing) return { drawing: existing, duplicate: true, recipientUserId };
-    const drawing = await this.repository.create({
-      ...input,
-      strokes: input.strokes as unknown as Array<Record<string, unknown>>,
-      coupleId: couple.id,
-      senderUserId: user.id,
-    });
-    return { drawing, duplicate: false, recipientUserId };
+    try {
+      const drawing = await this.repository.create({
+        ...input,
+        strokes: input.strokes as unknown as Array<Record<string, unknown>>,
+        coupleId: couple.id,
+        senderUserId: user.id,
+      });
+      return { drawing, duplicate: false, recipientUserId };
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        const concurrent = await this.repository.findByClientId(
+          couple.id,
+          user.id,
+          input.clientDrawingId,
+        );
+        if (concurrent) return { drawing: concurrent, duplicate: true, recipientUserId };
+      }
+      throw error;
+    }
   }
 
   async list(user: AuthenticatedRequestUser, limit = 30) {
@@ -53,36 +86,55 @@ export class DrawingsService {
     return this.repository.list(couple.id, Math.min(50, Math.max(1, limit)));
   }
 
-  async markDelivered(user: AuthenticatedRequestUser, id: string) {
+  async getAnalytics(user: AuthenticatedRequestUser) {
     const couple = await this.coupleFor(user);
-    const drawing = await this.repository.findById(id);
-    if (!drawing || drawing.coupleId !== couple.id || drawing.senderUserId === user.id) {
-      throw new ForbiddenException('Drawing is not available to this partner');
-    }
-    const updated = await this.repository.markDelivered(id, new Date());
+    return this.repository.getAnalytics(couple.id);
+  }
+
+  async markDelivered(user: AuthenticatedRequestUser, id: string, input?: MarkDrawingDeliveredDto) {
+    const drawing = await this.requireRecipientDrawing(user, id);
+    const channel = !drawing.deliveryChannel ? input?.channel : undefined;
+    const overlayOutcome =
+      input?.overlayOutcome &&
+      (!drawing.overlayOutcome || drawing.overlayOutcome === 'not_attempted')
+        ? input.overlayOutcome
+        : undefined;
+    const updated = await this.repository.markDelivered(id, new Date(), {
+      channel,
+      overlayOutcome,
+    });
     if (!updated) throw new ForbiddenException('Drawing is not available');
     return updated;
   }
 
-  async markOpened(user: AuthenticatedRequestUser, id: string) {
-    const couple = await this.coupleFor(user);
-    const drawing = await this.repository.findById(id);
-    if (!drawing || drawing.coupleId !== couple.id || drawing.senderUserId === user.id) {
-      throw new ForbiddenException('Drawing is not available to this partner');
-    }
-    const updated = await this.repository.markOpened(id, new Date());
+  async markOpened(user: AuthenticatedRequestUser, id: string, input?: MarkDrawingOpenedDto) {
+    const drawing = await this.requireRecipientDrawing(user, id);
+    const source = !drawing.openSource ? input?.source : undefined;
+    const updated = await this.repository.markOpened(id, new Date(), { source });
     if (!updated) throw new ForbiddenException('Drawing is not available');
     return updated;
   }
 
-  async markDismissed(user: AuthenticatedRequestUser, id: string) {
-    const couple = await this.coupleFor(user);
-    const drawing = await this.repository.findById(id);
-    if (!drawing || drawing.coupleId !== couple.id || drawing.senderUserId === user.id) {
-      throw new ForbiddenException('Drawing is not available to this partner');
-    }
-    const updated = await this.repository.markDismissed(id, new Date());
+  async markDismissed(user: AuthenticatedRequestUser, id: string, input?: MarkDrawingDismissedDto) {
+    const drawing = await this.requireRecipientDrawing(user, id);
+    const overlayOutcome =
+      input?.overlayOutcome &&
+      (!drawing.overlayOutcome || drawing.overlayOutcome === 'not_attempted')
+        ? input.overlayOutcome
+        : undefined;
+    const updated = await this.repository.markDismissed(id, new Date(), { overlayOutcome });
     if (!updated) throw new ForbiddenException('Drawing is not available');
     return updated;
+  }
+
+  async remove(user: AuthenticatedRequestUser, id: string): Promise<StoredDrawing> {
+    const couple = await this.coupleFor(user);
+    const drawing = await this.repository.findById(id);
+    if (!drawing || drawing.coupleId !== couple.id) {
+      throw new ForbiddenException('Drawing is not available to this couple');
+    }
+    const deleted = await this.repository.deleteById(id);
+    if (!deleted) throw new ForbiddenException('Drawing is not available');
+    return drawing;
   }
 }

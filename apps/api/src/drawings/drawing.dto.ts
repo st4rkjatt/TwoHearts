@@ -5,6 +5,7 @@ import {
   IsArray,
   IsBoolean,
   IsHexColor,
+  IsIn,
   IsNumber,
   IsOptional,
   IsString,
@@ -15,6 +16,24 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
+
+import type {
+  DrawingDeliveryChannel,
+  DrawingDismissSource,
+  DrawingOpenSource,
+  DrawingOverlayOutcome,
+} from './drawing.schema';
+
+export const DELIVERY_CHANNELS = ['socket', 'fcm', 'history_sync'] as const;
+export const OVERLAY_OUTCOMES = [
+  'shown',
+  'hidden_keyguard',
+  'blocked_permission',
+  'blocked_os',
+  'not_attempted',
+] as const;
+export const OPEN_SOURCES = ['overlay', 'notification', 'pending_list', 'history'] as const;
+export const DISMISS_SOURCES = ['overlay', 'notification'] as const;
 
 export class DrawingPointDto {
   @IsNumber() @Min(0) @Max(1) x!: number;
@@ -47,4 +66,18 @@ export class CreateDrawingDto {
 
 export class ListDrawingsDto {
   @IsOptional() @Type(() => Number) @IsNumber() @Min(1) @Max(50) limit?: number;
+}
+
+export class MarkDrawingDeliveredDto {
+  @IsOptional() @IsIn(DELIVERY_CHANNELS) channel?: DrawingDeliveryChannel;
+  @IsOptional() @IsIn(OVERLAY_OUTCOMES) overlayOutcome?: DrawingOverlayOutcome;
+}
+
+export class MarkDrawingOpenedDto {
+  @IsOptional() @IsIn(OPEN_SOURCES) source?: DrawingOpenSource;
+}
+
+export class MarkDrawingDismissedDto {
+  @IsOptional() @IsIn(DISMISS_SOURCES) source?: DrawingDismissSource;
+  @IsOptional() @IsIn(OVERLAY_OUTCOMES) overlayOutcome?: DrawingOverlayOutcome;
 }
