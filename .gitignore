@@ -1,0 +1,15 @@
+.DS_Store
+node_modules
+.expo
+dist
+coverage
+.env
+.env.*
+!.env.example
+android
+ios
+*.keystore
+*.p8
+*.p12
+*.mobileprovision
+*firebase-adminsdk*.json

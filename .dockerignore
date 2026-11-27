@@ -1,0 +1,12 @@
+.git
+**/node_modules
+**/dist
+**/coverage
+**/.expo
+**/.env
+**/.env.*
+!**/.env.example
+**/android
+**/ios
+**/build
+*.log

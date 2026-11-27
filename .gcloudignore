@@ -1,0 +1,14 @@
+.gcloudignore
+.git
+.gitignore
+.gitattributes
+**/node_modules
+**/dist
+**/coverage
+**/.expo
+**/.env
+**/.env.*
+**/android
+**/ios
+**/build
+*.log

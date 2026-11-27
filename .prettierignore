@@ -1,0 +1,10 @@
+node_modules
+.expo
+dist
+coverage
+android
+ios
+*.lock
+TWOHEARTS_PROJECT.md
+TWOHEARTS_PROJECT_TRACKER.md
+*firebase-adminsdk*.json

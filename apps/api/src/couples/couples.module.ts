@@ -1,0 +1,42 @@
+import { Module } from '@nestjs/common';
+import { MongooseModule } from '@nestjs/mongoose';
+
+import { UsersModule } from '../users/users.module';
+import { Couple, CoupleSchema } from './couple.schema';
+import { CouplesController } from './couples.controller';
+import {
+  InMemoryCouplesRepository,
+  MongoCouplesRepository,
+  COUPLES_REPOSITORY,
+} from './couples.repository';
+import { CouplesService } from './couples.service';
+
+const mongoImports = process.env.MONGO_URI
+  ? [
+      MongooseModule.forFeature(
+        [{ name: Couple.name, schema: CoupleSchema }],
+        'DATABASE_CONNECTION',
+      ),
+    ]
+  : [];
+
+@Module({
+  imports: [...mongoImports, UsersModule],
+  controllers: [CouplesController],
+  providers: [
+    InMemoryCouplesRepository,
+    ...(process.env.MONGO_URI ? [MongoCouplesRepository] : []),
+    {
+      provide: COUPLES_REPOSITORY,
+      inject: [
+        InMemoryCouplesRepository,
+        ...(process.env.MONGO_URI ? [MongoCouplesRepository] : []),
+      ],
+      useFactory: (inMemory: InMemoryCouplesRepository, mongo?: MongoCouplesRepository) =>
+        mongo ?? inMemory,
+    },
+    CouplesService,
+  ],
+  exports: [COUPLES_REPOSITORY, CouplesService],
+})
+export class CouplesModule {}

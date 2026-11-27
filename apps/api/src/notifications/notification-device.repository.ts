@@ -1,0 +1,145 @@
+import { Injectable } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { createHash, randomUUID } from 'node:crypto';
+import { Model } from 'mongoose';
+
+import { NotificationDevice, NotificationDeviceDocument } from './notification-device.schema';
+
+export const NOTIFICATION_DEVICE_REPOSITORY = Symbol('NOTIFICATION_DEVICE_REPOSITORY');
+
+export type StoredNotificationDevice = {
+  id: string;
+  userId: string;
+  token: string;
+  tokenHash: string;
+  installationId: string;
+  overlayOptIn: boolean;
+  notificationOptIn: boolean;
+  notificationsEnabled: boolean;
+};
+
+export type RegisterNotificationDevice = Omit<StoredNotificationDevice, 'id' | 'tokenHash'>;
+
+export function hashFcmToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+export interface NotificationDeviceRepository {
+  register(input: RegisterNotificationDevice): Promise<StoredNotificationDevice>;
+  listForUser(userId: string): Promise<StoredNotificationDevice[]>;
+  removeInstallation(userId: string, installationId: string): Promise<void>;
+  removeInstallationWithToken(installationId: string, token: string): Promise<void>;
+  removeInstallationById(installationId: string): Promise<void>;
+}
+
+function toStored(
+  value: NotificationDeviceDocument | Record<string, unknown>,
+): StoredNotificationDevice {
+  const raw = value as NotificationDeviceDocument & Record<string, unknown>;
+  return {
+    id: raw._id?.toString() ?? String(raw.id),
+    userId: String(raw.userId),
+    token: String(raw.token),
+    tokenHash: String(raw.tokenHash),
+    installationId: String(raw.installationId),
+    overlayOptIn: raw.overlayOptIn === true,
+    notificationOptIn: raw.notificationOptIn === true,
+    notificationsEnabled: raw.notificationsEnabled === true,
+  };
+}
+
+@Injectable()
+export class InMemoryNotificationDeviceRepository implements NotificationDeviceRepository {
+  private readonly devices = new Map<string, StoredNotificationDevice>();
+
+  async register(input: RegisterNotificationDevice) {
+    const tokenHash = hashFcmToken(input.token);
+    const current = [...this.devices.values()].find(
+      (item) => item.installationId === input.installationId || item.tokenHash === tokenHash,
+    );
+    const device: StoredNotificationDevice = {
+      id: current?.id ?? randomUUID(),
+      ...input,
+      tokenHash,
+    };
+    for (const [id, item] of this.devices) {
+      if (item.installationId === input.installationId || item.tokenHash === tokenHash) {
+        this.devices.delete(id);
+      }
+    }
+    this.devices.set(device.id, device);
+    return device;
+  }
+
+  async listForUser(userId: string) {
+    return [...this.devices.values()].filter((device) => device.userId === userId);
+  }
+
+  async removeInstallation(userId: string, installationId: string) {
+    for (const [id, item] of this.devices) {
+      if (item.userId === userId && item.installationId === installationId) this.devices.delete(id);
+    }
+  }
+
+  async removeInstallationWithToken(installationId: string, token: string) {
+    const tokenHash = hashFcmToken(token);
+    for (const [id, item] of this.devices) {
+      if (item.installationId === installationId && item.tokenHash === tokenHash)
+        this.devices.delete(id);
+    }
+  }
+
+  async removeInstallationById(installationId: string) {
+    for (const [id, item] of this.devices) {
+      if (item.installationId === installationId) this.devices.delete(id);
+    }
+  }
+}
+
+@Injectable()
+export class MongoNotificationDeviceRepository implements NotificationDeviceRepository {
+  constructor(
+    @InjectModel(NotificationDevice.name, 'DATABASE_CONNECTION')
+    private readonly model: Model<NotificationDevice>,
+  ) {}
+
+  async register(input: RegisterNotificationDevice) {
+    const tokenHash = hashFcmToken(input.token);
+    const value = await this.model
+      .findOneAndUpdate(
+        { $or: [{ installationId: input.installationId }, { tokenHash }] },
+        {
+          $set: {
+            ...input,
+            tokenHash,
+          },
+        },
+        { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true },
+      )
+      .select('+token +tokenHash')
+      .lean()
+      .exec();
+    return toStored(value);
+  }
+
+  async listForUser(userId: string) {
+    const values = await this.model
+      .find({ userId, $or: [{ overlayOptIn: true }, { notificationOptIn: true }] })
+      .select('+token +tokenHash')
+      .lean()
+      .exec();
+    return values.map(toStored);
+  }
+
+  async removeInstallation(userId: string, installationId: string) {
+    await this.model.deleteOne({ userId, installationId }).exec();
+  }
+
+  async removeInstallationWithToken(installationId: string, token: string) {
+    await this.model.deleteOne({ installationId, tokenHash: hashFcmToken(token) }).exec();
+  }
+
+  async removeInstallationById(installationId: string) {
+    await this.model.deleteOne({ installationId }).exec();
+  }
+}

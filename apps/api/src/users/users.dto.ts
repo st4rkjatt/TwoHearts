@@ -1,0 +1,110 @@
+import { Transform } from 'class-transformer';
+import {
+  IsBoolean,
+  IsDateString,
+  IsEmail,
+  IsIn,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
+
+const trim = ({ value }: { value: unknown }): unknown =>
+  typeof value === 'string' ? value.trim() : value;
+
+export class UpdateProfileDto {
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(80)
+  @Transform(trim)
+  displayName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(80)
+  @Transform(trim)
+  city?: string;
+
+  @IsOptional()
+  @IsDateString()
+  dateOfBirth?: string;
+
+  @IsOptional()
+  @IsDateString()
+  relationshipStartDate?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  @Transform(trim)
+  profilePhotoId?: string;
+}
+
+export class UpdateMoodDto {
+  @IsOptional()
+  @IsIn(['romantic', 'happy', 'loved', 'calm', 'sad', 'playful'])
+  mood?: string;
+
+  @IsBoolean()
+  shareMood!: boolean;
+}
+
+export class SignupDto {
+  @IsEmail()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  email!: string;
+
+  @IsString()
+  @MinLength(12)
+  @MaxLength(128)
+  password!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(80)
+  @Transform(trim)
+  displayName!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(80)
+  @Transform(trim)
+  city!: string;
+}
+
+export class LoginDto {
+  @IsEmail()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  email!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(128)
+  password!: string;
+}
+
+export class RefreshTokenDto {
+  @IsString()
+  @MinLength(20)
+  refreshToken!: string;
+}
+
+export class ForgotPasswordDto {
+  @IsEmail()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  email!: string;
+}
+
+export class ResetPasswordDto {
+  @IsString()
+  @MinLength(20)
+  token!: string;
+
+  @IsString()
+  @MinLength(12)
+  @MaxLength(128)
+  newPassword!: string;
+}

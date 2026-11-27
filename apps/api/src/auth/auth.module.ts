@@ -1,0 +1,22 @@
+import { Module } from '@nestjs/common';
+import { JwtModule } from '@nestjs/jwt';
+
+import { UsersModule } from '../users/users.module';
+import { JwtAccessGuard } from './auth.guard';
+import { AuthController } from './auth.controller';
+import { AuthService } from './auth.service';
+import { AuthRateLimiter } from './auth-rate-limiter';
+import { NoopRecoveryNotifier } from './recovery-notifier';
+
+@Module({
+  imports: [
+    UsersModule,
+    JwtModule.register({
+      secret: process.env.AUTH_JWT_SECRET ?? 'twohearts-development-only-secret',
+    }),
+  ],
+  controllers: [AuthController],
+  providers: [AuthService, AuthRateLimiter, NoopRecoveryNotifier, JwtAccessGuard],
+  exports: [AuthService, JwtAccessGuard, JwtModule],
+})
+export class AuthModule {}
