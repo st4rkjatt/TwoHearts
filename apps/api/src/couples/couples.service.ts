@@ -33,6 +33,7 @@ export interface CouplePartnerSummary {
   city: string;
   relationshipStartDate?: string;
   sharedMood?: string;
+  online?: boolean;
 }
 
 function pairingSecret(): string {
@@ -217,6 +218,7 @@ export class CouplesService {
             ? { relationshipStartDate: partnerUser.relationshipStartDate }
             : {}),
           ...(partnerUser.shareMood && partnerUser.mood ? { sharedMood: partnerUser.mood } : {}),
+          ...(this.gateway ? { online: this.gateway.isUserOnline(partnerUser.id) } : {}),
         }
       : undefined;
     return {

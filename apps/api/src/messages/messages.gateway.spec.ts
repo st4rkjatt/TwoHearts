@@ -353,4 +353,92 @@ describe('MessagesGateway', () => {
     expect(emitted.some((entry) => entry.event === 'arena_resolved')).toBe(true);
     expect(emitted.some((entry) => entry.event === 'mood:updated')).toBe(true);
   });
+
+  it('tracks multi-socket user presence and broadcasts partner:presence on connect/disconnect', async () => {
+    const users = new UsersService(new InMemoryUsersRepository());
+    const couples = new CouplesService(users, new InMemoryCouplesRepository());
+    const rahul = await users.create({
+      email: 'rahul-p@example.test',
+      passwordHash: 'hash',
+      displayName: 'Rahul',
+      city: 'Delhi',
+    });
+    const priya = await users.create({
+      email: 'priya-p@example.test',
+      passwordHash: 'hash',
+      displayName: 'Priya',
+      city: 'Mumbai',
+    });
+    const code = await couples.generatePairingCode({ id: rahul.id, email: rahul.email });
+    const couple = await couples.connect({ id: priya.id, email: priya.email }, code.pairingCode);
+
+    const gateway = new MessagesGateway({} as JwtService, couples, users);
+    const emitted: Array<{ room: string; event: string; payload: unknown }> = [];
+    (gateway as unknown as { server: unknown }).server = {
+      to: jest.fn((room: string) => ({
+        emit: jest.fn((event: string, payload: unknown) => {
+          emitted.push({ room, event, payload });
+        }),
+      })),
+    };
+
+    const sock1 = {
+      id: 'sock-1',
+      data: { userId: rahul.id },
+      join: jest.fn(),
+      emit: jest.fn(),
+      to: jest.fn(() => ({ emit: jest.fn() })),
+    } as unknown as Socket & { data: { userId?: string } };
+    const sock2 = {
+      id: 'sock-2',
+      data: { userId: rahul.id },
+      join: jest.fn(),
+      emit: jest.fn(),
+      to: jest.fn(() => ({ emit: jest.fn() })),
+    } as unknown as Socket & { data: { userId?: string } };
+
+    expect(gateway.isUserOnline(rahul.id)).toBe(false);
+    await gateway.handleConnection(sock1);
+    expect(gateway.isUserOnline(rahul.id)).toBe(true);
+    await gateway.handleConnection(sock2);
+    expect(gateway.isUserOnline(rahul.id)).toBe(true);
+
+    // Disconnecting first of two sockets must keep Rahul online
+    gateway.handleDisconnect(sock1);
+    expect(gateway.isUserOnline(rahul.id)).toBe(true);
+
+    // Disconnecting last socket transitions Rahul offline and broadcasts to couple room
+    gateway.handleDisconnect(sock2);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(gateway.isUserOnline(rahul.id)).toBe(false);
+    expect(emitted).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          room: `couple:${couple.id}`,
+          event: 'partner:presence',
+          payload: expect.objectContaining({ userId: rahul.id, online: true }),
+        }),
+        expect.objectContaining({
+          room: `couple:${couple.id}`,
+          event: 'partner:presence',
+          payload: expect.objectContaining({ userId: rahul.id, online: false }),
+        }),
+      ]),
+    );
+
+    // Joining couple emits partner current presence directly to the joining client
+    await gateway.handleConnection(sock1);
+    const priyaJoinSock = {
+      id: 'sock-priya',
+      data: { userId: priya.id },
+      join: jest.fn(),
+      emit: jest.fn(),
+      to: jest.fn(() => ({ emit: jest.fn() })),
+    } as unknown as Socket & { data: { userId?: string } };
+    await gateway.joinCouple(priyaJoinSock);
+    expect(priyaJoinSock.emit).toHaveBeenCalledWith(
+      'partner:presence',
+      expect.objectContaining({ userId: rahul.id, online: true }),
+    );
+  });
 });

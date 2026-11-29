@@ -3,6 +3,8 @@ import { JwtService } from '@nestjs/jwt';
 import {
   ConnectedSocket,
   MessageBody,
+  OnGatewayConnection,
+  OnGatewayDisconnect,
   SubscribeMessage,
   WebSocketGateway,
   WebSocketServer,
@@ -40,6 +42,7 @@ type ArenaActionMessage = {
 type AuthenticatedSocket = Socket & {
   data: {
     userId?: string;
+    presenceSocketId?: string;
     activeDrawingStreamId?: string;
     activeDrawingCoupleId?: string;
     activeArenaCoupleId?: string;
@@ -85,8 +88,9 @@ function validPoints(value: unknown): value is Array<{ x: number; y: number }> {
     },
   },
 })
-export class MessagesGateway {
+export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer() private server!: Server;
+  private readonly onlineSocketsByUser = new Map<string, Set<string>>();
   private readonly arenaLastActions = new Map<
     string,
     {
@@ -135,6 +139,54 @@ export class MessagesGateway {
     });
   }
 
+  private registerSocketPresence(client: AuthenticatedSocket, userId: string): boolean {
+    const socketId = client.id || client.data.presenceSocketId || randomUUID();
+    client.data.presenceSocketId = socketId;
+    let userSockets = this.onlineSocketsByUser.get(userId);
+    const wasOffline = !userSockets || userSockets.size === 0;
+    if (!userSockets) {
+      userSockets = new Set<string>();
+      this.onlineSocketsByUser.set(userId, userSockets);
+    }
+    userSockets.add(socketId);
+    return wasOffline;
+  }
+
+  private unregisterSocketPresence(client: AuthenticatedSocket, userId: string): boolean {
+    const socketId = client.data.presenceSocketId || client.id;
+    const userSockets = this.onlineSocketsByUser.get(userId);
+    if (!userSockets || !socketId) return false;
+    userSockets.delete(socketId);
+    if (userSockets.size === 0) {
+      this.onlineSocketsByUser.delete(userId);
+      return true;
+    }
+    return false;
+  }
+
+  isUserOnline(userId: string): boolean {
+    return (this.onlineSocketsByUser.get(userId)?.size ?? 0) > 0;
+  }
+
+  async handleConnection(client: AuthenticatedSocket): Promise<void> {
+    const userId = client.data.userId;
+    if (!userId) return;
+    const transitionedOnline = this.registerSocketPresence(client, userId);
+    if (!transitionedOnline || !this.server) return;
+    try {
+      const couple = await this.couplesService.getMyCouple({ id: userId, email: '' });
+      if (couple?.status === 'connected') {
+        this.server.to(this.room(couple.id)).emit('partner:presence', {
+          userId,
+          online: true,
+          timestamp: new Date().toISOString(),
+        });
+      }
+    } catch {
+      // Transient lookup errors during socket connect should not drop the connection.
+    }
+  }
+
   @SubscribeMessage('couple:join')
   async joinCouple(@ConnectedSocket() client: AuthenticatedSocket) {
     const userId = client.data.userId;
@@ -142,9 +194,22 @@ export class MessagesGateway {
       client.disconnect(true);
       return { ok: false };
     }
+    this.registerSocketPresence(client, userId);
     const couple = await this.couplesService.getMyCouple({ id: userId, email: '' });
     if (!couple || couple.status !== 'connected' || couple.memberCount !== 2) return { ok: false };
     await client.join(this.room(couple.id));
+    client.to?.(this.room(couple.id))?.emit?.('partner:presence', {
+      userId,
+      online: true,
+      timestamp: new Date().toISOString(),
+    });
+    if (couple.partner?.id) {
+      client.emit?.('partner:presence', {
+        userId: couple.partner.id,
+        online: this.isUserOnline(couple.partner.id),
+        timestamp: new Date().toISOString(),
+      });
+    }
     return { ok: true, coupleId: couple.id };
   }
 
@@ -206,6 +271,23 @@ export class MessagesGateway {
     client.data.activeDrawingStreamId = undefined;
     client.data.activeDrawingCoupleId = undefined;
     client.data.activeArenaCoupleId = undefined;
+    if (userId) {
+      const transitionedOffline = this.unregisterSocketPresence(client, userId);
+      if (transitionedOffline && this.server) {
+        void this.couplesService
+          .getMyCouple({ id: userId, email: '' })
+          .then((couple) => {
+            if (couple?.status === 'connected') {
+              this.server.to(this.room(couple.id)).emit('partner:presence', {
+                userId,
+                online: false,
+                timestamp: new Date().toISOString(),
+              });
+            }
+          })
+          .catch(() => undefined);
+      }
+    }
     if (userId && coupleId && this.server) {
       if (streamId) {
         this.server

@@ -178,4 +178,28 @@ describe('CouplesService', () => {
     );
     expect((await usersService.findById(priya.id)).coupleId).toBeUndefined();
   });
+
+  it('includes partner online presence when the socket gateway is wired', async () => {
+    process.env.PAIRING_CODE_SECRET = 'phase4-test-pairing-secret';
+    const usersRepository = new InMemoryUsersRepository();
+    const couplesRepository = new InMemoryCouplesRepository();
+    const usersService = new UsersService(usersRepository);
+    const mockGateway = {
+      isUserOnline: jest.fn((userId: string): boolean => userId.endsWith('online')),
+    };
+    const service = new CouplesService(
+      usersService,
+      couplesRepository,
+      undefined,
+      mockGateway as never,
+    );
+    const rahul = await createUser(usersService, 'rahul-on@example.test', 'Rahul', 'Delhi');
+    const priya = await createUser(usersService, 'priya-on@example.test', 'Priya', 'Mumbai');
+    const generated = await service.generatePairingCode(authUser(rahul.id));
+    await service.connect(authUser(priya.id), generated.pairingCode);
+
+    mockGateway.isUserOnline.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    expect((await service.getMyCouple(authUser(priya.id)))?.partner?.online).toBe(true);
+    expect((await service.getMyCouple(authUser(priya.id)))?.partner?.online).toBe(false);
+  });
 });
