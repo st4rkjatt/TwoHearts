@@ -1,3 +1,4 @@
+import { type AvatarLook } from './wardrobe';
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 
 import {
@@ -17,6 +18,7 @@ export interface PublicUser {
   relationshipStartDate?: string;
   mood?: string;
   shareMood: boolean;
+  avatarLook?: AvatarLook;
   profilePhotoId?: string;
   coupleId?: string;
   createdAt: string;
@@ -61,6 +63,7 @@ export class UsersService {
       email: user.email,
       displayName: user.displayName,
       city: user.city,
+      ...(user.avatarLook ? { avatarLook: user.avatarLook } : {}),
       ...(user.dateOfBirth ? { dateOfBirth: user.dateOfBirth } : {}),
       ...(user.relationshipStartDate ? { relationshipStartDate: user.relationshipStartDate } : {}),
       ...(user.mood ? { mood: user.mood } : {}),

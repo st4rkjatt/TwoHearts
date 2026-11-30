@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   forwardRef,
@@ -16,6 +17,7 @@ import { CouplesService } from '../couples/couples.service';
 import { MessagesGateway } from '../messages/messages.gateway';
 import { NotificationsService } from '../notifications/notifications.service';
 import { UpdateMoodDto, UpdateProfileDto } from './users.dto';
+import { characterGroup } from './wardrobe';
 import { UsersService } from './users.service';
 
 function poseForMood(mood?: string): string {
@@ -53,7 +55,18 @@ export class UsersController {
     @CurrentUser() currentUser: AuthenticatedRequestUser,
     @Body() input: UpdateProfileDto,
   ) {
-    const user = await this.usersService.updateById(currentUser.id, input);
+    if (input.avatarLook) {
+      const current = await this.usersService.findById(currentUser.id);
+      if (
+        current.avatarLook &&
+        characterGroup(current.avatarLook) !== characterGroup(input.avatarLook)
+      ) {
+        throw new BadRequestException('Choose a character from your account group.');
+      }
+    }
+    // A transformed DTO can own undefined fields. Only patch the supplied values.
+    const changes = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
+    const user = await this.usersService.updateById(currentUser.id, changes);
     return { success: true, data: { user: this.usersService.toPublicUser(user) } };
   }
 
@@ -96,6 +109,7 @@ export class UsersController {
             await this.notifications.sendMoodCard(couple.partner.id, {
               eventId: created.eventId,
               senderName: created.actorName,
+              avatarLook: user.avatarLook,
               mood: input.mood,
               pose: poseForMood(input.mood),
               message: created.body,

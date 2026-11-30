@@ -1,3 +1,4 @@
+import { type AvatarLook } from './wardrobe';
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -13,6 +14,7 @@ export interface StoredUser {
   passwordHash: string;
   displayName: string;
   city: string;
+  avatarLook?: AvatarLook;
   dateOfBirth?: string;
   relationshipStartDate?: string;
   mood?: string;
@@ -32,6 +34,7 @@ export interface CreateStoredUser {
   passwordHash: string;
   displayName: string;
   city: string;
+  avatarLook?: AvatarLook;
   dateOfBirth?: string;
   relationshipStartDate?: string;
   mood?: string;
@@ -41,6 +44,7 @@ export interface CreateStoredUser {
 export interface UpdateStoredUser {
   displayName?: string;
   city?: string;
+  avatarLook?: AvatarLook;
   dateOfBirth?: string;
   relationshipStartDate?: string;
   mood?: string;
@@ -71,6 +75,7 @@ function toStoredUser(value: UserDocument | Record<string, unknown>): StoredUser
     passwordHash: String(raw.passwordHash),
     displayName: String(raw.displayName),
     city: String(raw.city),
+    ...(raw.avatarLook ? { avatarLook: raw.avatarLook } : {}),
     ...(raw.dateOfBirth ? { dateOfBirth: String(raw.dateOfBirth) } : {}),
     ...(raw.relationshipStartDate
       ? { relationshipStartDate: String(raw.relationshipStartDate) }

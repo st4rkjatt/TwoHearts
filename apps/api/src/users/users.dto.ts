@@ -1,5 +1,7 @@
+import { avatarLooks, type AvatarLook } from './wardrobe';
 import { Transform } from 'class-transformer';
 import {
+  ValidateIf,
   IsBoolean,
   IsDateString,
   IsEmail,
@@ -13,7 +15,13 @@ import {
 const trim = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() : value;
 
-export class UpdateProfileDto {
+class WardrobeDto {
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsIn(avatarLooks)
+  avatarLook?: AvatarLook;
+}
+
+export class UpdateProfileDto extends WardrobeDto {
   @IsOptional()
   @IsString()
   @MinLength(1)
@@ -58,7 +66,7 @@ export class UpdateMoodDto {
   message?: string;
 }
 
-export class SignupDto {
+export class SignupDto extends WardrobeDto {
   @IsEmail()
   @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
   email!: string;

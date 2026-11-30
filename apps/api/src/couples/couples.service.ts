@@ -1,3 +1,4 @@
+import { type AvatarLook } from '../users/wardrobe';
 import {
   BadRequestException,
   ConflictException,
@@ -32,6 +33,7 @@ export interface CouplePartnerSummary {
   displayName: string;
   city: string;
   relationshipStartDate?: string;
+  avatarLook?: AvatarLook;
   sharedMood?: string;
   online?: boolean;
 }
@@ -194,6 +196,7 @@ export class CouplesService {
         await this.notifications.sendMoodCard(couple.partner.id, {
           eventId: created.eventId,
           senderName: created.actorName,
+          avatarLook: sender.avatarLook,
           mood: kind === 'hug' ? 'loved' : kind === 'flower' ? 'romantic' : 'calm',
           pose,
           message: created.body,
@@ -214,6 +217,7 @@ export class CouplesService {
           id: partnerUser.id,
           displayName: partnerUser.displayName,
           city: partnerUser.city,
+          ...(partnerUser.avatarLook ? { avatarLook: partnerUser.avatarLook } : {}),
           ...(partnerUser.relationshipStartDate
             ? { relationshipStartDate: partnerUser.relationshipStartDate }
             : {}),

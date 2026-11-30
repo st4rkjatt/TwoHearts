@@ -310,6 +310,7 @@ export class NotificationsService {
     payload: {
       eventId: string;
       senderName: string;
+      avatarLook?: string;
       mood: string;
       pose: string;
       message: string;
@@ -320,6 +321,7 @@ export class NotificationsService {
       kind: 'mood-card',
       eventId: payload.eventId.slice(0, 80),
       senderName: payload.senderName.slice(0, 80),
+      ...(payload.avatarLook ? { avatarLook: payload.avatarLook } : {}),
       mood: payload.mood.slice(0, 32),
       pose: payload.pose.slice(0, 48),
       message: payload.message.slice(0, 140),

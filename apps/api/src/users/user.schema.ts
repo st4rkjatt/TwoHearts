@@ -1,3 +1,4 @@
+import { avatarLooks, type AvatarLook } from './wardrobe';
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument } from 'mongoose';
 
@@ -16,6 +17,9 @@ export class User {
 
   @Prop({ required: true, trim: true, maxlength: 80 })
   city!: string;
+
+  @Prop({ type: String, enum: [...avatarLooks] })
+  avatarLook?: AvatarLook;
 
   @Prop({ type: String })
   dateOfBirth?: string;

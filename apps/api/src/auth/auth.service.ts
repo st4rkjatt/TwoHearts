@@ -59,6 +59,7 @@ export class AuthService {
       passwordHash: hashPassword(input.password),
       displayName: input.displayName,
       city: input.city,
+      ...(input.avatarLook ? { avatarLook: input.avatarLook } : {}),
     });
     return this.issueTokens(user);
   }
