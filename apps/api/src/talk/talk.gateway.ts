@@ -13,7 +13,7 @@ import { CouplesService } from '../couples/couples.service';
 import { MessageRateLimiter } from '../messages/message-rate-limiter';
 import { socketOptions } from '../messages/socket-origin';
 import { userRoom } from '../messages/socket-rooms';
-import { parseTalkAction } from './talk-actions';
+import { parseTalkAction, TalkActionInput } from './talk-actions';
 import { parseSetFeeling } from './talk-feelings';
 import { parsePickUpFlower } from './talk-flowers';
 import { TalkPresence, TalkPresenceService } from './talk-presence.service';
@@ -108,23 +108,54 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   }
 
   @SubscribeMessage('talk:flower:send')
-  sendFlower(
+  async sendFlower(
     @ConnectedSocket() client: TalkSocket,
     @MessageBody() body: unknown,
   ): Promise<ActionReply> {
-    return this.act(client, this.flowerLimit, parseTalkAction(body), (userId, input) =>
-      this.talk.sendFlower(userId, input),
+    const input = parseTalkAction(body);
+    const reply = await this.act(client, this.flowerLimit, input, (userId, action) =>
+      this.talk.sendFlower(userId, action),
     );
+    const { userId } = client.data;
+    // Afterwards: the rose is there whether or not anyone could be told.
+    if (reply.ok && userId && input) void this.tellAboutFlower(userId, input);
+    return reply;
   }
 
   @SubscribeMessage('talk:flower:pickup')
-  pickUpFlower(
+  async pickUpFlower(
     @ConnectedSocket() client: TalkSocket,
     @MessageBody() body: unknown,
   ): Promise<ActionReply> {
-    return this.act(client, this.flowerLimit, parsePickUpFlower(body), (userId, input) =>
-      this.talk.pickUpFlower(userId, input),
+    const input = parsePickUpFlower(body);
+    const reply = await this.act(client, this.flowerLimit, input, (userId, action) =>
+      this.talk.pickUpFlower(userId, action),
     );
+    const { userId } = client.data;
+    if (reply.ok && userId && input) void this.flowerIsSeen(userId, input.flowerId);
+    return reply;
+  }
+
+  private async tellAboutFlower(userId: string, input: TalkActionInput): Promise<void> {
+    try {
+      const told = await this.talk.tellAboutFlower(userId, input);
+      if (!told) return;
+      const { notification, recipientId, unreadCount } = told;
+      this.server
+        ?.to(userRoom(recipientId))
+        .emit('notification:created', { notification, unreadCount });
+    } catch {
+      // The rose waits in Talk all the same.
+    }
+  }
+
+  private async flowerIsSeen(userId: string, entityId: string): Promise<void> {
+    try {
+      const seen = await this.talk.flowerIsSeen(userId, entityId);
+      if (seen) this.server?.to(userRoom(userId)).emit('notification:read', { entityId, ...seen });
+    } catch {
+      // Only the badge is late.
+    }
   }
 
   private act<Input>(

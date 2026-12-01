@@ -3,6 +3,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 
 import { AuthModule } from '../auth/auth.module';
 import { CouplesModule } from '../couples/couples.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { UsersModule } from '../users/users.module';
 import { TalkController } from './talk.controller';
 import { TalkGateway } from './talk.gateway';
@@ -29,6 +30,7 @@ const mongoImports = process.env.MONGO_URI
     ...mongoImports,
     forwardRef(() => AuthModule),
     forwardRef(() => CouplesModule),
+    forwardRef(() => NotificationsModule),
     forwardRef(() => UsersModule),
   ],
   controllers: [TalkController],

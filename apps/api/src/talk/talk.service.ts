@@ -1,7 +1,8 @@
-import { ForbiddenException, Inject, Injectable, OnModuleInit } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, OnModuleInit, Optional } from '@nestjs/common';
 
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { CouplesService } from '../couples/couples.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { type LivingRoomId } from '../users/rooms';
 import { UsersService } from '../users/users.service';
 import { type AvatarLook } from '../users/wardrobe';
@@ -97,6 +98,7 @@ export class TalkService implements OnModuleInit {
     private readonly usersService: UsersService,
     @Inject(TALK_SESSIONS_REPOSITORY) private readonly sessions: TalkSessionsRepository,
     private readonly presence: TalkPresenceService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   onModuleInit(): void {
@@ -158,6 +160,51 @@ export class TalkService implements OnModuleInit {
         }),
       'FLOWER_WAITING',
     );
+  }
+
+  /** Only to someone who is not in Talk right now; there the rose itself tells. */
+  async tellAboutFlower(
+    userId: string,
+    { clientActionId: flowerId, coupleId }: TalkActionInput,
+  ): Promise<{ recipientId: string; notification: unknown; unreadCount: number } | undefined> {
+    const couple = await this.connectedCouple(userId);
+    if (!this.notifications || couple?.id !== coupleId) return undefined;
+    const recipientId = couple.partner.id;
+    if ((await this.presence.presenceOf(recipientId, coupleId)).state === 'in_talk') {
+      return undefined;
+    }
+    // A send that comes again may be about a rose that was picked up long ago.
+    const session = await this.sessions.ensure(coupleId);
+    if (session.flowers[recipientId]?.id !== flowerId) return undefined;
+    const told = await this.notifications.notifyRose({
+      recipientUserId: recipientId,
+      actorUserId: userId,
+      coupleId,
+      flowerId,
+    });
+    if (!told.created) return undefined;
+    const { avatarLook } = await this.usersService.findById(userId);
+    void this.notifications
+      .sendMoodCard(recipientId, {
+        eventId: flowerId,
+        senderName: told.actorName,
+        avatarLook,
+        mood: 'romantic',
+        pose: 'HappyMakeUp',
+        message: told.body,
+        actionType: 'rose',
+      })
+      .catch(() => undefined);
+    return { recipientId, notification: told.notification, unreadCount: told.unreadCount };
+  }
+
+  /** Nothing is left to read about a rose that has been picked up. */
+  async flowerIsSeen(
+    userId: string,
+    flowerId: string,
+  ): Promise<{ unreadCount: number } | undefined> {
+    if (!this.notifications) return undefined;
+    return { unreadCount: await this.notifications.markRoseNotificationRead(userId, flowerId) };
   }
 
   pickUpFlower(userId: string, input: PickUpFlowerInput): Promise<TalkActionResult> {

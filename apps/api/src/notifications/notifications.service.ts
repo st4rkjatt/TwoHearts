@@ -271,6 +271,36 @@ export class NotificationsService {
     return { ...result, unreadCount, actorName, eventId, body };
   }
 
+  /** A rose that waits in Talk. Told once per rose, however often the phone asks. */
+  async notifyRose(params: {
+    recipientUserId: string;
+    actorUserId: string;
+    coupleId: string;
+    flowerId: string;
+  }) {
+    const actorName = await this.actorLabel(params.actorUserId);
+    const body = 'It is waiting in your room in Talk.';
+    const result = await this.appNotifications.createIdempotent({
+      userId: params.recipientUserId,
+      coupleId: params.coupleId,
+      actorUserId: params.actorUserId,
+      kind: 'interaction',
+      title: `${actorName} sent you a rose`,
+      body,
+      // An app without Talk opens Home; a newer one sees the interaction and opens Talk.
+      targetRoute: '/home',
+      targetParams: { interaction: 'rose' },
+      entityId: params.flowerId,
+      dedupeKey: `rose:${params.flowerId}`,
+    });
+    const unreadCount = await this.appNotifications.countUnread(params.recipientUserId);
+    return { ...result, unreadCount, actorName, body };
+  }
+
+  async markRoseNotificationRead(userId: string, flowerId: string) {
+    return this.appNotifications.markReadByEntity(userId, 'interaction', flowerId, new Date());
+  }
+
   async verifyOverlayActionDevice(installationId: string, secret: string): Promise<string | null> {
     const device = await this.devices.findByInstallationId(installationId);
     if (!device?.overlayActionSecretHash) return null;
