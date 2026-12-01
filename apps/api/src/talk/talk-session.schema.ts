@@ -2,6 +2,7 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument } from 'mongoose';
 
 import type { TalkFeeling } from './talk-feelings';
+import type { PickedUpFlower, TalkFlower } from './talk-flowers';
 
 export type TalkSessionDocument = HydratedDocument<TalkSession>;
 
@@ -18,6 +19,14 @@ export class TalkSession {
   /** By user id. Removed together with the session when the couple ends. */
   @Prop({ type: Object, default: {} })
   feelings?: Record<string, TalkFeeling>;
+
+  /** The rose waiting for each person, by user id. */
+  @Prop({ type: Object, default: {} })
+  flowers?: Record<string, TalkFlower>;
+
+  /** The last rose each person picked up, by user id. */
+  @Prop({ type: Object, default: {} })
+  pickedUp?: Record<string, PickedUpFlower>;
 
   /** The latest actions, so one that is sent again counts once. */
   @Prop({ type: [String], default: [] })

@@ -13,9 +13,11 @@ import { CouplesService } from '../couples/couples.service';
 import { MessageRateLimiter } from '../messages/message-rate-limiter';
 import { socketOptions } from '../messages/socket-origin';
 import { userRoom } from '../messages/socket-rooms';
+import { parseTalkAction } from './talk-actions';
 import { parseSetFeeling } from './talk-feelings';
+import { parsePickUpFlower } from './talk-flowers';
 import { TalkPresence, TalkPresenceService } from './talk-presence.service';
-import { TalkService } from './talk.service';
+import { TalkActionResult, TalkService } from './talk.service';
 
 // MessagesGateway checks the login token for every socket and sets userId.
 type TalkSocket = Socket & {
@@ -28,18 +30,11 @@ type JoinReply =
 
 type ActionReply =
   | { ok: true; version: number; serverNow: string }
-  | {
-      ok: false;
-      code:
-        | 'NOT_SIGNED_IN'
-        | 'NOT_CONNECTED'
-        | 'WRONG_COUPLE'
-        | 'BAD_REQUEST'
-        | 'TOO_FAST'
-        | 'TRY_AGAIN';
-    };
+  | { ok: false; code: 'NOT_SIGNED_IN' | 'BAD_REQUEST' | 'TOO_FAST' | 'TRY_AGAIN' }
+  | Extract<TalkActionResult, { ok: false }>;
 
 const FEELINGS_PER_MINUTE = 30;
+const FLOWER_ACTIONS_PER_MINUTE = 30;
 
 @WebSocketGateway(socketOptions)
 export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
@@ -51,6 +46,7 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
 
   private server?: Server;
   private readonly feelingLimit = new MessageRateLimiter(FEELINGS_PER_MINUTE, 60_000);
+  private readonly flowerLimit = new MessageRateLimiter(FLOWER_ACTIONS_PER_MINUTE, 60_000);
 
   afterInit(server: Server): void {
     this.server = server;
@@ -106,18 +102,48 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     @ConnectedSocket() client: TalkSocket,
     @MessageBody() body: unknown,
   ): Promise<ActionReply> {
+    return this.act(client, this.feelingLimit, parseSetFeeling(body), (userId, input) =>
+      this.talk.setFeeling(userId, input),
+    );
+  }
+
+  @SubscribeMessage('talk:flower:send')
+  sendFlower(
+    @ConnectedSocket() client: TalkSocket,
+    @MessageBody() body: unknown,
+  ): Promise<ActionReply> {
+    return this.act(client, this.flowerLimit, parseTalkAction(body), (userId, input) =>
+      this.talk.sendFlower(userId, input),
+    );
+  }
+
+  @SubscribeMessage('talk:flower:pickup')
+  pickUpFlower(
+    @ConnectedSocket() client: TalkSocket,
+    @MessageBody() body: unknown,
+  ): Promise<ActionReply> {
+    return this.act(client, this.flowerLimit, parsePickUpFlower(body), (userId, input) =>
+      this.talk.pickUpFlower(userId, input),
+    );
+  }
+
+  private act<Input>(
+    client: TalkSocket,
+    limit: MessageRateLimiter,
+    input: Input | undefined,
+    change: (userId: string, input: Input) => Promise<TalkActionResult>,
+  ): Promise<ActionReply> {
     return this.inOrder(client, async () => {
       const userId = client.data.userId;
       if (!userId) return { ok: false, code: 'NOT_SIGNED_IN' };
-      const input = parseSetFeeling(body);
       if (!input) return { ok: false, code: 'BAD_REQUEST' };
       try {
-        this.feelingLimit.assertAllowed(userId);
+        limit.assertAllowed(userId);
       } catch {
         return { ok: false, code: 'TOO_FAST' };
       }
       try {
-        const result = await this.talk.setFeeling(userId, input);
+        const result = await change(userId, input);
         if (!result.ok) return result;
         for (const member of result.members) {
           this.server?.to(userRoom(member)).emit('talk:state', result.state);

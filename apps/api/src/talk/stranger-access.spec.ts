@@ -363,6 +363,7 @@ describe('a stranger from another couple', () => {
     await phones[0].ask('talk:leave');
     await phones[0].ask('talk:join');
     expect(await phones[0].ask('talk:feeling:set', feeling(coupleId))).toMatchObject({ ok: true });
+    expect(await phones[0].ask('talk:flower:send', feeling(coupleId))).toMatchObject({ ok: true });
     await settle();
 
     expect(ravisPhone.heard).toEqual([]);
@@ -392,6 +393,10 @@ describe('a stranger from another couple', () => {
       ok: false,
       code: 'WRONG_COUPLE',
     });
+    for (const event of ['talk:flower:send', 'talk:flower:pickup']) {
+      const ask = { ...feeling(coupleId), flowerId: randomUUID() };
+      expect(await ravisPhone.ask(event, ask)).toEqual({ ok: false, code: 'WRONG_COUPLE' });
+    }
     for (const event of ['talk:presence', 'talk:state', 'couple:unpaired', 'message:created']) {
       ravisPhone.send(event, { coupleId, userId: aman.id, state: 'offline' });
     }
@@ -471,6 +476,8 @@ describe('a former partner', () => {
     await exPhone.ask('drawing:stroke:start', stroke('ex'));
     await exPhone.ask('talk:leave');
     expect((await exPhone.ask('talk:feeling:set', feeling(coupleId))).ok).toBe(false);
+    expect((await exPhone.ask('talk:flower:send', feeling(coupleId))).ok).toBe(false);
+    expect((await herPhone.ask('talk:flower:send', feeling(coupleId))).ok).toBe(false);
     expect((await herPhone.ask('talk:feeling:set', feeling(coupleId))).ok).toBe(false);
     await settle();
     expect(exPhone.heard).toEqual([]);

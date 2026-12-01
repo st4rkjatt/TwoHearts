@@ -1,3 +1,5 @@
+import { parseTalkAction, TalkActionInput } from './talk-actions';
+
 /** The same ids as the app's picker. A phone ignores one it does not know yet. */
 export const talkFeelings = [
   'happy',
@@ -42,24 +44,14 @@ export function toPublicFeeling(
   };
 }
 
-export interface SetFeelingInput {
-  clientActionId: string;
-  /** The couple it was chosen for, so a late retry can never reach a later partner. */
-  coupleId: string;
+export interface SetFeelingInput extends TalkActionInput {
   /** null takes the feeling away. */
   feeling: TalkFeelingId | null;
 }
 
-/** Checked by hand: socket messages do not pass through the HTTP validation. */
 export function parseSetFeeling(value: unknown): SetFeelingInput | undefined {
-  if (typeof value !== 'object' || value === null) return undefined;
-  const { clientActionId, coupleId, feeling } = value as Record<string, unknown>;
-  if (typeof clientActionId !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(clientActionId)) {
-    return undefined;
-  }
-  if (typeof coupleId !== 'string' || coupleId.length === 0 || coupleId.length > 64) {
-    return undefined;
-  }
-  if (feeling !== null && !isTalkFeeling(feeling)) return undefined;
-  return { clientActionId, coupleId, feeling };
+  const action = parseTalkAction(value);
+  const feeling = (value as { feeling?: unknown } | null)?.feeling;
+  if (!action || (feeling !== null && !isTalkFeeling(feeling))) return undefined;
+  return { ...action, feeling };
 }

@@ -86,6 +86,8 @@ describe('a live feeling', () => {
             expiresAt: '2026-12-01T14:00:00.000Z',
           },
         },
+        flowers: {},
+        pickedUp: {},
       });
     }
   });

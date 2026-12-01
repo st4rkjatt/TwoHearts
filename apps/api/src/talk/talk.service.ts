@@ -5,14 +5,23 @@ import { CouplesService } from '../couples/couples.service';
 import { type LivingRoomId } from '../users/rooms';
 import { UsersService } from '../users/users.service';
 import { type AvatarLook } from '../users/wardrobe';
+import { TalkActionInput } from './talk-actions';
 import {
   FEELING_LIFETIME_MS,
   PublicTalkFeeling,
   SetFeelingInput,
   toPublicFeeling,
 } from './talk-feelings';
+import {
+  PickUpFlowerInput,
+  PublicPickedUpFlower,
+  PublicTalkFlower,
+  toPublicFlowers,
+  toPublicPickUps,
+} from './talk-flowers';
 import { TalkPresence, TalkPresenceService } from './talk-presence.service';
 import {
+  FlowerOutcome,
   StoredTalkSession,
   TALK_SESSIONS_REPOSITORY,
   TalkSessionsRepository,
@@ -32,6 +41,8 @@ export interface PublicTalkSession {
   serverNow: string;
   me: TalkMember & { feeling?: PublicTalkFeeling };
   partner: TalkMember & { feeling?: PublicTalkFeeling; presence: TalkPresence };
+  flowers: PublicTalkState['flowers'];
+  pickedUp: PublicTalkState['pickedUp'];
 }
 
 /** What changes while both are there. The same for both phones; an older version is ignored. */
@@ -41,11 +52,17 @@ export interface PublicTalkState {
   serverNow: string;
   /** By user id. Someone without a feeling is not listed. */
   feelings: Record<string, PublicTalkFeeling>;
+  /** The rose waiting for each person, by user id. */
+  flowers: Record<string, PublicTalkFlower>;
+  /** Roses picked up a moment ago, by user id. */
+  pickedUp: Record<string, PublicPickedUpFlower>;
 }
 
-export type SetFeelingResult =
+export type TalkActionResult =
   | { ok: true; state: PublicTalkState; members: string[] }
-  | { ok: false; code: 'NOT_CONNECTED' | 'WRONG_COUPLE' };
+  | { ok: false; code: 'NOT_CONNECTED' | 'WRONG_COUPLE' }
+  /** With how it really is, so that phone can catch up. */
+  | { ok: false; code: 'FLOWER_WAITING' | 'FLOWER_GONE'; state: PublicTalkState };
 
 function toPublicState(session: StoredTalkSession, now: Date): PublicTalkState {
   const feelings: Record<string, PublicTalkFeeling> = {};
@@ -58,6 +75,8 @@ function toPublicState(session: StoredTalkSession, now: Date): PublicTalkState {
     version: session.version,
     serverNow: now.toISOString(),
     feelings,
+    flowers: toPublicFlowers(session.flowers),
+    pickedUp: toPublicPickUps(session.pickedUp, now),
   };
 }
 
@@ -107,34 +126,69 @@ export class TalkService implements OnModuleInit {
   }
 
   /** Choosing a feeling is sharing it: it goes to the partner of that couple and to nobody else. */
-  async setFeeling(userId: string, input: SetFeelingInput): Promise<SetFeelingResult> {
+  setFeeling(userId: string, input: SetFeelingInput): Promise<TalkActionResult> {
+    return this.act(userId, input, async () => {
+      const since = new Date();
+      const session = await this.sessions.setFeeling({
+        coupleId: input.coupleId,
+        userId,
+        clientActionId: input.clientActionId,
+        feeling: input.feeling
+          ? {
+              feeling: input.feeling,
+              since,
+              expiresAt: new Date(since.getTime() + FEELING_LIFETIME_MS),
+            }
+          : null,
+      });
+      return session && { session, done: true };
+    });
+  }
+
+  /** A rose in the partner's room. It waits there, however long they are away. */
+  sendFlower(userId: string, input: TalkActionInput): Promise<TalkActionResult> {
+    return this.act(
+      userId,
+      input,
+      (recipientId) =>
+        this.sessions.sendFlower({
+          coupleId: input.coupleId,
+          recipientId,
+          flower: { id: input.clientActionId, sentAt: new Date() },
+        }),
+      'FLOWER_WAITING',
+    );
+  }
+
+  pickUpFlower(userId: string, input: PickUpFlowerInput): Promise<TalkActionResult> {
+    return this.act(
+      userId,
+      input,
+      () => this.sessions.pickUpFlower({ ...input, userId, at: new Date() }),
+      'FLOWER_GONE',
+    );
+  }
+
+  /** Every change goes through here: only for that couple, and never after it has ended. */
+  private async act(
+    userId: string,
+    { coupleId }: TalkActionInput,
+    change: (partnerId: string) => Promise<FlowerOutcome | undefined>,
+    refused: 'FLOWER_WAITING' | 'FLOWER_GONE' = 'FLOWER_GONE',
+  ): Promise<TalkActionResult> {
     const couple = await this.connectedCouple(userId);
     if (!couple) return { ok: false, code: 'NOT_CONNECTED' };
-    if (couple.id !== input.coupleId) return { ok: false, code: 'WRONG_COUPLE' };
-    const since = new Date();
+    if (couple.id !== coupleId) return { ok: false, code: 'WRONG_COUPLE' };
     await this.sessions.ensure(couple.id);
-    const session = await this.sessions.setFeeling({
-      coupleId: couple.id,
-      userId,
-      clientActionId: input.clientActionId,
-      feeling: input.feeling
-        ? {
-            feeling: input.feeling,
-            since,
-            expiresAt: new Date(since.getTime() + FEELING_LIFETIME_MS),
-          }
-        : null,
-    });
+    const outcome = await change(couple.partner.id);
     // They may have unpaired meanwhile; then nothing is told, and nothing stays behind.
-    if (!session || (await this.connectedCouple(userId))?.id !== couple.id) {
+    if (!outcome || (await this.connectedCouple(userId))?.id !== couple.id) {
       await this.sessions.remove(couple.id);
       return { ok: false, code: 'NOT_CONNECTED' };
     }
-    return {
-      ok: true,
-      state: toPublicState(session, new Date()),
-      members: [userId, couple.partner.id],
-    };
+    const state = toPublicState(outcome.session, new Date());
+    if (!outcome.done) return { ok: false, code: refused, state };
+    return { ok: true, state, members: [userId, couple.partner.id] };
   }
 
   private async connectedCouple(userId: string) {

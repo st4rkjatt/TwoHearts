@@ -156,6 +156,8 @@ describe('MongoTalkSessionsRepository', () => {
       coupleId: 'c1',
       version: 7,
       feelings: {},
+      flowers: {},
+      pickedUp: {},
     });
   });
 
@@ -183,7 +185,48 @@ describe('MongoTalkSessionsRepository', () => {
 
   it.each(['a.b', '$where', '', 'a b'])('never builds a field name from %p', async (userId) => {
     const repository = new MongoTalkSessionsRepository({} as never);
+    const flower = { id: 'flower-000000001', sentAt: new Date(0) };
+    await expect(
+      repository.sendFlower({ coupleId: 'c1', recipientId: userId, flower }),
+    ).rejects.toThrow('Unexpected');
+    await expect(
+      repository.pickUpFlower({ ...change, userId, flowerId: flower.id, at: new Date(0) }),
+    ).rejects.toThrow('Unexpected');
     await expect(repository.setFeeling({ ...change, userId })).rejects.toThrow('Unexpected');
+  });
+
+  it('lets one rose wait at a time, and picks up only that one', async () => {
+    const findOneAndUpdate = jest.fn(() => chain(async () => ({ coupleId: 'c1', version: 8 })));
+    const repository = new MongoTalkSessionsRepository({ findOneAndUpdate } as never);
+    const flower = { id: 'flower-000000001', sentAt: new Date(0) };
+    await repository.sendFlower({ coupleId: 'c1', recipientId: 'priya', flower });
+    await repository.pickUpFlower({
+      ...change,
+      userId: 'priya',
+      flowerId: flower.id,
+      at: new Date(0),
+    });
+    const calls = findOneAndUpdate.mock.calls as unknown as [object, object][];
+    expect(calls[0]?.[0]).toEqual({
+      coupleId: 'c1',
+      recentActions: { $ne: flower.id },
+      'flowers.priya': { $exists: false },
+      'pickedUp.priya.id': { $ne: flower.id },
+    });
+    expect(calls[0]?.[1]).toMatchObject({
+      $set: { 'flowers.priya': flower },
+      $inc: { version: 1 },
+    });
+    expect(calls[1]?.[0]).toEqual({
+      coupleId: 'c1',
+      recentActions: { $ne: change.clientActionId },
+      'flowers.priya.id': flower.id,
+    });
+    expect(calls[1]?.[1]).toMatchObject({
+      $unset: { 'flowers.priya': 1 },
+      $set: { 'pickedUp.priya': { id: flower.id, at: new Date(0) } },
+      $inc: { version: 1 },
+    });
   });
 
   it('does not hide a real database failure', async () => {

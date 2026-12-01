@@ -3,6 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 
 import type { TalkFeeling } from './talk-feelings';
+import type { PickedUpFlower, TalkFlower } from './talk-flowers';
 import { TalkSession } from './talk-session.schema';
 
 export const TALK_SESSIONS_REPOSITORY = Symbol('TALK_SESSIONS_REPOSITORY');
@@ -12,6 +13,10 @@ export interface StoredTalkSession {
   version: number;
   /** By user id, expired ones included. */
   feelings: Record<string, TalkFeeling>;
+  /** The rose waiting for each person, by user id. */
+  flowers: Record<string, TalkFlower>;
+  /** The last rose each person picked up, however long ago. */
+  pickedUp: Record<string, PickedUpFlower>;
 }
 
 export interface FeelingChange {
@@ -19,6 +24,27 @@ export interface FeelingChange {
   userId: string;
   clientActionId: string;
   feeling: TalkFeeling | null;
+}
+
+export interface FlowerSend {
+  coupleId: string;
+  /** Who it is for. Its id is also the id of the action. */
+  recipientId: string;
+  flower: TalkFlower;
+}
+
+export interface FlowerPickUp {
+  coupleId: string;
+  userId: string;
+  clientActionId: string;
+  flowerId: string;
+  at: Date;
+}
+
+/** `done` is also the answer to an action that was already counted. */
+export interface FlowerOutcome {
+  session: StoredTalkSession;
+  done: boolean;
 }
 
 /** Enough for every retry that can still be on its way. */
@@ -32,6 +58,10 @@ export interface TalkSessionsRepository {
    * session as it is now, unchanged for an action seen before, or undefined when there is none.
    */
   setFeeling(change: FeelingChange): Promise<StoredTalkSession | undefined>;
+  /** Not done while another rose is still waiting for that person. */
+  sendFlower(send: FlowerSend): Promise<FlowerOutcome | undefined>;
+  /** Not done when that rose is no longer waiting, so it is picked up exactly once. */
+  pickUpFlower(pickUp: FlowerPickUp): Promise<FlowerOutcome | undefined>;
   remove(coupleId: string): Promise<void>;
 }
 
@@ -39,11 +69,15 @@ function toStored(value: {
   coupleId: string;
   version: number;
   feelings?: Record<string, TalkFeeling>;
+  flowers?: Record<string, TalkFlower>;
+  pickedUp?: Record<string, PickedUpFlower>;
 }): StoredTalkSession {
   return {
     coupleId: value.coupleId,
     version: value.version,
     feelings: { ...(value.feelings ?? {}) },
+    flowers: { ...(value.flowers ?? {}) },
+    pickedUp: { ...(value.pickedUp ?? {}) },
   };
 }
 
@@ -56,6 +90,8 @@ export class InMemoryTalkSessionsRepository implements TalkSessionsRepository {
       coupleId,
       version: 1,
       feelings: {},
+      flowers: {},
+      pickedUp: {},
       recentActions: [],
     };
     this.sessions.set(coupleId, session);
@@ -68,18 +104,64 @@ export class InMemoryTalkSessionsRepository implements TalkSessionsRepository {
     if (!session.recentActions.includes(change.clientActionId)) {
       if (change.feeling) session.feelings[change.userId] = change.feeling;
       else delete session.feelings[change.userId];
-      session.version += 1;
-      session.recentActions = [...session.recentActions, change.clientActionId].slice(
-        -RECENT_ACTIONS,
-      );
+      this.count(session, change.clientActionId);
     }
     return toStored(session);
+  }
+
+  async sendFlower({ coupleId, recipientId, flower }: FlowerSend) {
+    const session = this.sessions.get(coupleId);
+    if (!session) return undefined;
+    const seen = session.recentActions.includes(flower.id) || wasSent(session, recipientId, flower);
+    const free = !session.flowers[recipientId];
+    if (!seen && free) {
+      session.flowers[recipientId] = flower;
+      this.count(session, flower.id);
+    }
+    return { session: toStored(session), done: seen || free };
+  }
+
+  async pickUpFlower({ coupleId, userId, clientActionId, flowerId, at }: FlowerPickUp) {
+    const session = this.sessions.get(coupleId);
+    if (!session) return undefined;
+    const seen = session.recentActions.includes(clientActionId);
+    const waiting = session.flowers[userId]?.id === flowerId;
+    if (!seen && waiting) {
+      delete session.flowers[userId];
+      session.pickedUp[userId] = { id: flowerId, at };
+      this.count(session, clientActionId);
+    }
+    return { session: toStored(session), done: seen || waiting };
+  }
+
+  private count(session: StoredTalkSession & { recentActions: string[] }, action: string): void {
+    session.version += 1;
+    session.recentActions = [...session.recentActions, action].slice(-RECENT_ACTIONS);
   }
 
   async remove(coupleId: string): Promise<void> {
     this.sessions.delete(coupleId);
   }
 }
+
+/** A send that comes again long after it was counted. */
+function wasSent(
+  session: Pick<StoredTalkSession, 'flowers' | 'pickedUp'>,
+  recipientId: string,
+  { id }: TalkFlower,
+): boolean {
+  return session.flowers[recipientId]?.id === id || session.pickedUp[recipientId]?.id === id;
+}
+
+/** The id becomes part of a field name. */
+function assertFieldName(userId: string): void {
+  if (!/^[A-Za-z0-9-]+$/.test(userId)) throw new Error('Unexpected user id');
+}
+
+const counted = (action: string) => ({
+  $inc: { version: 1 },
+  $push: { recentActions: { $each: [action], $slice: -RECENT_ACTIONS } },
+});
 
 function isDuplicateKey(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 11000;
@@ -104,16 +186,14 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
 
   async setFeeling(change: FeelingChange): Promise<StoredTalkSession | undefined> {
     const { coupleId, userId, clientActionId, feeling } = change;
-    // The id becomes part of a field name.
-    if (!/^[A-Za-z0-9-]+$/.test(userId)) throw new Error('Unexpected user id');
+    assertFieldName(userId);
     const field = `feelings.${userId}`;
     const changed = await this.model
       .findOneAndUpdate(
         { coupleId, recentActions: { $ne: clientActionId } },
         {
           ...(feeling ? { $set: { [field]: feeling } } : { $unset: { [field]: 1 } }),
-          $inc: { version: 1 },
-          $push: { recentActions: { $each: [clientActionId], $slice: -RECENT_ACTIONS } },
+          ...counted(clientActionId),
         },
         { new: true },
       )
@@ -121,6 +201,51 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
       .exec();
     const session = changed ?? (await this.model.findOne({ coupleId }).lean().exec());
     return session ? toStored(session) : undefined;
+  }
+
+  async sendFlower({ coupleId, recipientId, flower }: FlowerSend) {
+    assertFieldName(recipientId);
+    const waiting = `flowers.${recipientId}`;
+    const changed = await this.model
+      .findOneAndUpdate(
+        {
+          coupleId,
+          recentActions: { $ne: flower.id },
+          [waiting]: { $exists: false },
+          [`pickedUp.${recipientId}.id`]: { $ne: flower.id },
+        },
+        { $set: { [waiting]: flower }, ...counted(flower.id) },
+        { new: true },
+      )
+      .lean()
+      .exec();
+    if (changed) return { session: toStored(changed), done: true };
+    const now = await this.model.findOne({ coupleId }).lean().exec();
+    if (!now) return undefined;
+    const session = toStored(now);
+    const seen = now.recentActions?.includes(flower.id) ?? false;
+    return { session, done: seen || wasSent(session, recipientId, flower) };
+  }
+
+  async pickUpFlower({ coupleId, userId, clientActionId, flowerId, at }: FlowerPickUp) {
+    assertFieldName(userId);
+    const waiting = `flowers.${userId}`;
+    const changed = await this.model
+      .findOneAndUpdate(
+        { coupleId, recentActions: { $ne: clientActionId }, [`${waiting}.id`]: flowerId },
+        {
+          $unset: { [waiting]: 1 },
+          $set: { [`pickedUp.${userId}`]: { id: flowerId, at } },
+          ...counted(clientActionId),
+        },
+        { new: true },
+      )
+      .lean()
+      .exec();
+    if (changed) return { session: toStored(changed), done: true };
+    const now = await this.model.findOne({ coupleId }).lean().exec();
+    if (!now) return undefined;
+    return { session: toStored(now), done: now.recentActions?.includes(clientActionId) ?? false };
   }
 
   async remove(coupleId: string): Promise<void> {
