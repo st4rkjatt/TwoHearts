@@ -1,3 +1,4 @@
+import { type LivingRoomId } from './rooms';
 import { type AvatarLook } from './wardrobe';
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -15,10 +16,13 @@ export interface StoredUser {
   displayName: string;
   city: string;
   avatarLook?: AvatarLook;
+  livingRoomId?: LivingRoomId;
   dateOfBirth?: string;
   relationshipStartDate?: string;
   mood?: string;
   shareMood?: boolean;
+  lastSeenAt?: Date;
+  shareLastSeen?: boolean;
   profilePhotoId?: string;
   coupleId?: string;
   refreshTokenHash?: string;
@@ -45,10 +49,13 @@ export interface UpdateStoredUser {
   displayName?: string;
   city?: string;
   avatarLook?: AvatarLook;
+  livingRoomId?: LivingRoomId;
   dateOfBirth?: string;
   relationshipStartDate?: string;
   mood?: string;
   shareMood?: boolean;
+  lastSeenAt?: Date;
+  shareLastSeen?: boolean;
   profilePhotoId?: string;
   coupleId?: string;
   refreshTokenHash?: string;
@@ -76,12 +83,15 @@ function toStoredUser(value: UserDocument | Record<string, unknown>): StoredUser
     displayName: String(raw.displayName),
     city: String(raw.city),
     ...(raw.avatarLook ? { avatarLook: raw.avatarLook } : {}),
+    ...(raw.livingRoomId ? { livingRoomId: raw.livingRoomId } : {}),
     ...(raw.dateOfBirth ? { dateOfBirth: String(raw.dateOfBirth) } : {}),
     ...(raw.relationshipStartDate
       ? { relationshipStartDate: String(raw.relationshipStartDate) }
       : {}),
     ...(raw.mood ? { mood: String(raw.mood) } : {}),
     shareMood: raw.shareMood === true,
+    ...(raw.lastSeenAt instanceof Date ? { lastSeenAt: raw.lastSeenAt } : {}),
+    shareLastSeen: raw.shareLastSeen !== false,
     ...(raw.profilePhotoId ? { profilePhotoId: String(raw.profilePhotoId) } : {}),
     ...(raw.coupleId ? { coupleId: String(raw.coupleId) } : {}),
     ...(raw.refreshTokenHash ? { refreshTokenHash: String(raw.refreshTokenHash) } : {}),

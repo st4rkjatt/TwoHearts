@@ -1,3 +1,4 @@
+import { livingRoomIds, type LivingRoomId } from './rooms';
 import { avatarLooks, type AvatarLook } from './wardrobe';
 import { Transform } from 'class-transformer';
 import {
@@ -22,6 +23,15 @@ class WardrobeDto {
 }
 
 export class UpdateProfileDto extends WardrobeDto {
+  // Not IsOptional: an explicit null must be rejected, or it would clear the room.
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsIn(livingRoomIds)
+  livingRoomId?: LivingRoomId;
+
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsBoolean()
+  shareLastSeen?: boolean;
+
   @IsOptional()
   @IsString()
   @MinLength(1)

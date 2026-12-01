@@ -1,0 +1,163 @@
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
+
+import { InMemoryCouplesRepository } from '../couples/couples.repository';
+import { CouplesService } from '../couples/couples.service';
+import { InMemoryUsersRepository } from '../users/users.repository';
+import { UsersService } from '../users/users.service';
+import {
+  InMemoryTalkSessionsRepository,
+  MongoTalkSessionsRepository,
+} from './talk-sessions.repository';
+import { TalkPresenceService } from './talk-presence.service';
+import { TalkService } from './talk.service';
+
+const auth = (id: string) => ({ id, email: `${id}@example.test` });
+
+async function build(online = true) {
+  const users = new UsersService(new InMemoryUsersRepository());
+  const couples = new CouplesService(users, new InMemoryCouplesRepository());
+  const sessions = new InMemoryTalkSessionsRepository();
+  const presence = new TalkPresenceService(couples, users);
+  presence.attach({
+    in: () => ({ fetchSockets: async () => (online ? [{ data: {} }] : []) }),
+  } as never);
+  const talk = new TalkService(couples, users, sessions, presence);
+  const create = (name: string) =>
+    users.create({
+      email: `${name}@example.test`,
+      passwordHash: 'synthetic-password-hash',
+      displayName: name,
+      city: 'Delhi',
+    });
+  const pair = async (a: { id: string }, b: { id: string }) =>
+    couples.connect(auth(b.id), (await couples.generatePairingCode(auth(a.id))).pairingCode);
+  return { users, couples, sessions, talk, create, pair };
+}
+
+describe('TalkService', () => {
+  it('gives both partners the same session, each from their own side', async () => {
+    const { users, talk, create, pair } = await build();
+    const aman = await create('Aman');
+    const priya = await create('Priya');
+    await pair(aman, priya);
+    await users.updateById(aman.id, { livingRoomId: 'indigo', avatarLook: 'rahul-varsity' });
+
+    const his = await talk.getSession(auth(aman.id));
+    const hers = await talk.getSession(auth(priya.id));
+    expect(hers.coupleId).toBe(his.coupleId);
+    expect(hers.version).toBe(his.version);
+    expect(hers.partner).toEqual({
+      id: aman.id,
+      displayName: 'Aman',
+      avatarLook: 'rahul-varsity',
+      livingRoomId: 'indigo',
+      presence: { state: 'online' },
+    });
+    expect(hers.me).toEqual({ id: priya.id, displayName: 'Priya' });
+    expect(his.me.id).toBe(aman.id);
+    expect(his.partner.id).toBe(priya.id);
+  });
+
+  it('shares nothing about a partner beyond what Talk draws', async () => {
+    const { users, talk, create, pair } = await build();
+    const aman = await create('Aman');
+    const priya = await create('Priya');
+    await pair(aman, priya);
+    await users.updateById(aman.id, {
+      dateOfBirth: '1995-04-02',
+      mood: 'sad',
+      shareMood: true,
+      profilePhotoId: 'photo-1',
+    });
+    const text = JSON.stringify(await talk.getSession(auth(priya.id)));
+    for (const secret of ['example.test', 'Delhi', '1995-04-02', 'sad', 'photo-1', 'password'])
+      expect(text).not.toContain(secret);
+  });
+
+  it('sends the server clock', async () => {
+    const { talk, create, pair } = await build();
+    const aman = await create('Aman');
+    await pair(aman, await create('Priya'));
+    const before = Date.now();
+    const at = Date.parse((await talk.getSession(auth(aman.id))).serverNow);
+    expect(at).toBeGreaterThanOrEqual(before);
+    expect(at).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('opens while the partner is offline', async () => {
+    const { talk, create, pair } = await build(false);
+    const aman = await create('Aman');
+    await pair(aman, await create('Priya'));
+    expect((await talk.getSession(auth(aman.id))).partner.presence).toEqual({ state: 'offline' });
+  });
+
+  it('stays closed without a connected partner, and creates nothing', async () => {
+    const { couples, sessions, talk, create } = await build();
+    const ensure = jest.spyOn(sessions, 'ensure');
+    const aman = await create('Aman');
+    await expect(talk.getSession(auth(aman.id))).rejects.toBeInstanceOf(ForbiddenException);
+    await couples.generatePairingCode(auth(aman.id));
+    await expect(talk.getSession(auth(aman.id))).rejects.toBeInstanceOf(ForbiddenException);
+    expect(ensure).not.toHaveBeenCalled();
+  });
+
+  it('closes for both after unpairing, and starts fresh with someone new', async () => {
+    const { couples, talk, create, pair } = await build();
+    const aman = await create('Aman');
+    const priya = await create('Priya');
+    const old = await pair(aman, priya);
+    await talk.getSession(auth(aman.id));
+    await couples.unpair(auth(priya.id));
+    for (const id of [aman.id, priya.id])
+      await expect(talk.getSession(auth(id))).rejects.toBeInstanceOf(ForbiddenException);
+
+    await pair(aman, await create('Anika'));
+    const next = await talk.getSession(auth(aman.id));
+    expect(next.coupleId).not.toBe(old.id);
+    expect(next.partner.displayName).toBe('Anika');
+  });
+
+  it('never opens another couple session', async () => {
+    const { talk, create, pair } = await build();
+    const aman = await create('Aman');
+    const priya = await create('Priya');
+    const ravi = await create('Ravi');
+    const meera = await create('Meera');
+    await pair(aman, priya);
+    await pair(ravi, meera);
+    const theirs = await talk.getSession(auth(ravi.id));
+    expect(theirs.coupleId).not.toBe((await talk.getSession(auth(aman.id))).coupleId);
+    expect([theirs.me.id, theirs.partner.id]).toEqual([ravi.id, meera.id]);
+    await expect(talk.getSession(auth('nobody'))).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('reports a deleted account instead of a half-empty session', async () => {
+    const { users, talk, create, pair } = await build();
+    const aman = await create('Aman');
+    await pair(aman, await create('Priya'));
+    jest.spyOn(users, 'findById').mockRejectedValue(new NotFoundException('User not found'));
+    await expect(talk.getSession(auth(aman.id))).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('MongoTalkSessionsRepository', () => {
+  const chain = (exec: () => Promise<unknown>) => ({ lean: () => ({ exec }) });
+
+  it("finds the other phone's session when both create it at once", async () => {
+    const findOneAndUpdate = jest
+      .fn()
+      .mockReturnValueOnce(
+        chain(() => Promise.reject(Object.assign(new Error('dup'), { code: 11000 }))),
+      )
+      .mockReturnValueOnce(chain(async () => ({ coupleId: 'c1', version: 7 })));
+    const repository = new MongoTalkSessionsRepository({ findOneAndUpdate } as never);
+    await expect(repository.ensure('c1')).resolves.toEqual({ coupleId: 'c1', version: 7 });
+  });
+
+  it('does not hide a real database failure', async () => {
+    const findOneAndUpdate = jest.fn(() => chain(() => Promise.reject(new Error('db down'))));
+    const repository = new MongoTalkSessionsRepository({ findOneAndUpdate } as never);
+    await expect(repository.ensure('c1')).rejects.toThrow('db down');
+    expect(findOneAndUpdate).toHaveBeenCalledTimes(1);
+  });
+});

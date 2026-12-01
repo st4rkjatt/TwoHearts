@@ -1,6 +1,7 @@
 import { forwardRef, Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 
+import { AuthRateLimiter } from '../auth/auth-rate-limiter';
 import { MessagesModule } from '../messages/messages.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { UsersModule } from '../users/users.module';
@@ -42,6 +43,7 @@ const mongoImports = process.env.MONGO_URI
       useFactory: (inMemory: InMemoryCouplesRepository, mongo?: MongoCouplesRepository) =>
         mongo ?? inMemory,
     },
+    AuthRateLimiter,
     CouplesService,
   ],
   exports: [COUPLES_REPOSITORY, CouplesService],

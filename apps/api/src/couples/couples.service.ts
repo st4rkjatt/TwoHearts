@@ -1,3 +1,4 @@
+import { type LivingRoomId } from '../users/rooms';
 import { type AvatarLook } from '../users/wardrobe';
 import {
   BadRequestException,
@@ -11,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { createHmac, randomInt, randomUUID } from 'node:crypto';
 
+import { AuthRateLimiter } from '../auth/auth-rate-limiter';
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { MessagesGateway } from '../messages/messages.gateway';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -19,6 +21,8 @@ import { CoupleStatus } from './couple.schema';
 import { COUPLES_REPOSITORY, CouplesRepository, StoredCouple } from './couples.repository';
 
 const PAIRING_CODE_TTL_MS = 15 * 60 * 1000;
+/** A code has only a million values. Without a limit a stranger could try them all in time. */
+const PAIRING_ATTEMPTS = 10;
 
 export interface PublicCouple {
   id: string;
@@ -34,6 +38,7 @@ export interface CouplePartnerSummary {
   city: string;
   relationshipStartDate?: string;
   avatarLook?: AvatarLook;
+  livingRoomId?: LivingRoomId;
   sharedMood?: string;
   online?: boolean;
 }
@@ -54,8 +59,12 @@ function createPairingCode(): string {
   return randomInt(0, 1_000_000).toString().padStart(6, '0');
 }
 
+type UnpairedListener = (coupleId: string) => Promise<void> | void;
+
 @Injectable()
 export class CouplesService {
+  private readonly unpairedListeners: UnpairedListener[] = [];
+
   constructor(
     @Inject(forwardRef(() => UsersService))
     private readonly usersService: UsersService,
@@ -66,6 +75,7 @@ export class CouplesService {
     @Optional()
     @Inject(forwardRef(() => MessagesGateway))
     private readonly gateway?: MessagesGateway,
+    @Optional() private readonly limiter: AuthRateLimiter = new AuthRateLimiter(),
   ) {}
 
   async generatePairingCode(currentUser: AuthenticatedRequestUser) {
@@ -105,6 +115,7 @@ export class CouplesService {
       throw new ConflictException('This account is already paired');
     }
 
+    this.limiter.check(`pair:${joiner.id}`, PAIRING_ATTEMPTS, PAIRING_CODE_TTL_MS);
     const codeHash = hashPairingCode(pairingCode);
     const candidate = await this.repository.findByPairingCodeHash(codeHash);
     if (!candidate) throw new BadRequestException('Invalid pairing code');
@@ -144,11 +155,20 @@ export class CouplesService {
     return couple ? this.toPublicCouple(couple, currentUser.id) : null;
   }
 
+  /** Lets other modules clean up after a couple without this one knowing about them. */
+  onUnpaired(listener: UnpairedListener): void {
+    this.unpairedListeners.push(listener);
+  }
+
   async unpair(currentUser: AuthenticatedRequestUser): Promise<{ status: 'unpaired' }> {
     const couple = await this.repository.findActiveByUserId(currentUser.id);
     if (!couple) throw new NotFoundException('No active couple connection found');
     const memberIds = [...couple.userIds];
     await this.repository.markUnpaired(couple.id, new Date());
+    // Straight after the record changes, and before anything that could fail: from here on no
+    // phone may hear the other one.
+    this.gateway?.closeCouple(couple.id, memberIds);
+    await Promise.allSettled(this.unpairedListeners.map(async (listener) => listener(couple.id)));
     await Promise.all(
       memberIds.map((id) => this.usersService.updateById(id, { coupleId: undefined })),
     );
@@ -218,6 +238,7 @@ export class CouplesService {
           displayName: partnerUser.displayName,
           city: partnerUser.city,
           ...(partnerUser.avatarLook ? { avatarLook: partnerUser.avatarLook } : {}),
+          ...(partnerUser.livingRoomId ? { livingRoomId: partnerUser.livingRoomId } : {}),
           ...(partnerUser.relationshipStartDate
             ? { relationshipStartDate: partnerUser.relationshipStartDate }
             : {}),

@@ -79,6 +79,29 @@ describe('CouplesService', () => {
     expect(couple?.partner).not.toHaveProperty('dateOfBirth');
   });
 
+  it('shares the room each partner chose, and nothing when none is chosen', async () => {
+    const { service, usersService } = buildService();
+    const rahul = await createUser(usersService, 'rahul@example.test', 'Rahul', 'Delhi');
+    const priya = await createUser(usersService, 'priya@example.test', 'Priya', 'Mumbai');
+    await usersService.updateById(rahul.id, { livingRoomId: 'indigo' });
+    const generated = await service.generatePairingCode(authUser(rahul.id));
+    await service.connect(authUser(priya.id), generated.pairingCode);
+
+    expect((await service.getMyCouple(authUser(priya.id)))?.partner).toHaveProperty(
+      'livingRoomId',
+      'indigo',
+    );
+    expect((await service.getMyCouple(authUser(rahul.id)))?.partner).not.toHaveProperty(
+      'livingRoomId',
+    );
+
+    await usersService.updateById(rahul.id, { livingRoomId: 'twilight_loft' });
+    expect((await service.getMyCouple(authUser(priya.id)))?.partner).toHaveProperty(
+      'livingRoomId',
+      'twilight_loft',
+    );
+  });
+
   it('exposes partner mood only when the owner opted in to sharing', async () => {
     const { service, usersService } = buildService();
     const rahul = await createUser(usersService, 'rahul@example.test', 'Rahul', 'Delhi');

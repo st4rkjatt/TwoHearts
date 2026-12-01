@@ -1,3 +1,4 @@
+import { livingRoomIds, type LivingRoomId } from './rooms';
 import { avatarLooks, type AvatarLook } from './wardrobe';
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument } from 'mongoose';
@@ -21,6 +22,9 @@ export class User {
   @Prop({ type: String, enum: [...avatarLooks] })
   avatarLook?: AvatarLook;
 
+  @Prop({ type: String, enum: [...livingRoomIds] })
+  livingRoomId?: LivingRoomId;
+
   @Prop({ type: String })
   dateOfBirth?: string;
 
@@ -35,6 +39,12 @@ export class User {
 
   @Prop({ type: Boolean, default: false })
   shareMood!: boolean;
+
+  @Prop({ type: Date })
+  lastSeenAt?: Date;
+
+  @Prop({ type: Boolean, default: true })
+  shareLastSeen?: boolean;
 
   @Prop({ type: String, maxlength: 200 })
   profilePhotoId?: string;

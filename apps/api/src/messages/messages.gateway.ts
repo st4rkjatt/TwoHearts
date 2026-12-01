@@ -16,6 +16,8 @@ import { CouplesService } from '../couples/couples.service';
 import { AuthTokenPayload } from '../auth/auth.types';
 import { UsersService } from '../users/users.service';
 import { StoredMessage } from './messages.repository';
+import { socketOptions } from './socket-origin';
+import { userRoom } from './socket-rooms';
 
 export type ArenaActionType =
   | 'throw_pillow'
@@ -77,17 +79,7 @@ function validPoints(value: unknown): value is Array<{ x: number; y: number }> {
 }
 
 @Injectable()
-@WebSocketGateway({
-  cors: {
-    origin: (origin, callback) => {
-      const configured = (process.env.ALLOWED_ORIGINS ?? '*')
-        .split(',')
-        .map((value) => value.trim());
-      if (!origin || configured.includes('*') || configured.includes(origin)) callback(null, true);
-      else callback(new Error('Origin is not allowed'), false);
-    },
-  },
-})
+@WebSocketGateway(socketOptions)
 export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer() private server!: Server;
   private readonly onlineSocketsByUser = new Map<string, Set<string>>();
@@ -127,7 +119,7 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
             return;
           }
           (client as AuthenticatedSocket).data.userId = payload.sub;
-          await client.join(this.userRoom(payload.sub));
+          await client.join(userRoom(payload.sub));
           if (payload.exp) {
             const expiresIn = Math.max(0, payload.exp * 1000 - Date.now());
             const expiryTimer = setTimeout(() => client.disconnect(true), expiresIn);
@@ -197,7 +189,9 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     this.registerSocketPresence(client, userId);
     const couple = await this.couplesService.getMyCouple({ id: userId, email: '' });
     if (!couple || couple.status !== 'connected' || couple.memberCount !== 2) return { ok: false };
-    await client.join(this.room(couple.id));
+    if (!(await this.enterRooms(client, userId, couple.id, [this.room(couple.id)]))) {
+      return { ok: false };
+    }
     client.to?.(this.room(couple.id))?.emit?.('partner:presence', {
       userId,
       online: true,
@@ -214,10 +208,14 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
   }
 
   @SubscribeMessage('drawing:join')
-  async joinDrawing(
+  joinDrawing(
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() message: DrawingLiveMessage,
   ) {
+    return this.inDrawingOrder(client, () => this.performJoinDrawing(client, message));
+  }
+
+  private async performJoinDrawing(client: AuthenticatedSocket, message: DrawingLiveMessage) {
     const userId = client.data.userId;
     if (!userId) return { ok: false };
     const streamId = typeof message?.streamId === 'string' ? message.streamId : '';
@@ -231,8 +229,9 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     if (previousStreamId && previousStreamId !== streamId) {
       client.to(room).emit('drawing:partner:left', { userId, streamId: previousStreamId });
     }
-    await client.join(room);
-    await client.join(this.room(couple.id));
+    if (!(await this.enterRooms(client, userId, couple.id, [room, this.room(couple.id)]))) {
+      return { ok: false };
+    }
     client.data.activeDrawingStreamId = streamId;
     client.data.activeDrawingCoupleId = couple.id;
     client.to(room).emit('drawing:sync-request', { requesterUserId: userId });
@@ -245,9 +244,25 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
   }
 
   @SubscribeMessage('drawing:leave')
-  async leaveDrawing(@ConnectedSocket() client: AuthenticatedSocket) {
+  leaveDrawing(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() message?: DrawingLiveMessage,
+  ) {
+    return this.inDrawingOrder(client, () => this.performLeaveDrawing(client, message));
+  }
+
+  private async performLeaveDrawing(client: AuthenticatedSocket, message?: DrawingLiveMessage) {
     const userId = client.data.userId;
     if (!userId) return { ok: false };
+    // One phone shares a socket between screens: a late goodbye from a closed drawing must not
+    // end the one opened after it. Older apps send no stream and always mean the current one.
+    if (
+      typeof message?.streamId === 'string' &&
+      client.data.activeDrawingStreamId &&
+      message.streamId !== client.data.activeDrawingStreamId
+    ) {
+      return { ok: true };
+    }
     const couple = await this.couplesService.getMyCouple({ id: userId, email: '' });
     const fallbackCoupleId = client.data.activeDrawingCoupleId;
     const coupleId = couple?.id ?? fallbackCoupleId;
@@ -310,8 +325,9 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
       return { ok: false };
     }
     const arenaRoom = this.arenaRoom(couple.id);
-    await client.join(arenaRoom);
-    await client.join(this.room(couple.id));
+    if (!(await this.enterRooms(client, userId, couple.id, [arenaRoom, this.room(couple.id)]))) {
+      return { ok: false };
+    }
     client.data.activeArenaCoupleId = couple.id;
     const state = await this.emitArenaState(couple.id, userId, client);
     return { ok: true, ...state };
@@ -439,6 +455,34 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     return this.broadcastLiveDrawing(client, 'drawing:live:reset', message, 'reset');
   }
 
+  /** Ends everything live between two people. Each phone is told on its own sockets. */
+  closeCouple(coupleId: string, memberIds: string[]): void {
+    this.arenaLastActions.delete(coupleId);
+    if (!this.server) return;
+    for (const userId of memberIds) {
+      this.server.to(userRoom(userId)).emit('couple:unpaired', { coupleId });
+    }
+    const rooms = [this.room(coupleId), this.drawingRoom(coupleId), this.arenaRoom(coupleId)];
+    this.server.in(rooms).socketsLeave(rooms);
+  }
+
+  /**
+   * A join that looked the couple up just before an unpair would otherwise slip in after the
+   * rooms were emptied. Unpairing changes the record first, so looking again settles it.
+   */
+  private async enterRooms(
+    client: AuthenticatedSocket,
+    userId: string,
+    coupleId: string,
+    rooms: string[],
+  ): Promise<boolean> {
+    for (const room of rooms) await client.join(room);
+    const current = await this.couplesService.getMyCouple({ id: userId, email: '' });
+    if (current?.id === coupleId && current.status === 'connected') return true;
+    for (const room of rooms) await client.leave(room);
+    return false;
+  }
+
   broadcastCreated(coupleId: string, message: StoredMessage): void {
     this.server?.to(this.room(coupleId)).emit('message:created', message);
   }
@@ -486,11 +530,11 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
   }
 
   broadcastNotification(userId: string, payload: unknown): void {
-    this.server?.to(this.userRoom(userId)).emit('notification:created', payload);
+    this.server?.to(userRoom(userId)).emit('notification:created', payload);
   }
 
   broadcastNotificationRead(userId: string, payload: unknown): void {
-    this.server?.to(this.userRoom(userId)).emit('notification:read', payload);
+    this.server?.to(userRoom(userId)).emit('notification:read', payload);
   }
 
   broadcastMoodUpdate(
@@ -570,7 +614,7 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
 
   async isUserDrawing(userId: string, coupleId: string): Promise<boolean> {
     if (!this.server) return false;
-    const sockets = await this.server.in(this.userRoom(userId)).fetchSockets();
+    const sockets = await this.server.in(userRoom(userId)).fetchSockets();
     return sockets.some(
       (socket) =>
         socket.data.activeDrawingCoupleId === coupleId &&
@@ -584,10 +628,15 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     message: DrawingLiveMessage,
     kind: 'start' | 'append' | 'end' | 'reset',
   ): Promise<{ ok: boolean }> {
+    return this.inDrawingOrder(client, () =>
+      this.performLiveDrawingBroadcast(client, event, message, kind),
+    );
+  }
+
+  /** Each step looks up the couple first, so without this a join could overtake a leave. */
+  private inDrawingOrder<T>(client: AuthenticatedSocket, step: () => Promise<T>): Promise<T> {
     const previous = client.data.drawingQueue ?? Promise.resolve();
-    const task = previous
-      .catch(() => undefined)
-      .then(() => this.performLiveDrawingBroadcast(client, event, message, kind));
+    const task = previous.catch(() => undefined).then(step);
     client.data.drawingQueue = task;
     return task;
   }
@@ -671,9 +720,5 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
 
   private arenaRoom(coupleId: string): string {
     return `couple:${coupleId}:arena`;
-  }
-
-  private userRoom(userId: string): string {
-    return `user:${userId}`;
   }
 }

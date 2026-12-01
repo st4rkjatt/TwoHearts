@@ -1,3 +1,4 @@
+import { type LivingRoomId } from './rooms';
 import { type AvatarLook } from './wardrobe';
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 
@@ -18,7 +19,9 @@ export interface PublicUser {
   relationshipStartDate?: string;
   mood?: string;
   shareMood: boolean;
+  shareLastSeen: boolean;
   avatarLook?: AvatarLook;
+  livingRoomId?: LivingRoomId;
   profilePhotoId?: string;
   coupleId?: string;
   createdAt: string;
@@ -64,10 +67,12 @@ export class UsersService {
       displayName: user.displayName,
       city: user.city,
       ...(user.avatarLook ? { avatarLook: user.avatarLook } : {}),
+      ...(user.livingRoomId ? { livingRoomId: user.livingRoomId } : {}),
       ...(user.dateOfBirth ? { dateOfBirth: user.dateOfBirth } : {}),
       ...(user.relationshipStartDate ? { relationshipStartDate: user.relationshipStartDate } : {}),
       ...(user.mood ? { mood: user.mood } : {}),
       shareMood: user.shareMood === true,
+      shareLastSeen: user.shareLastSeen !== false,
       ...(user.profilePhotoId ? { profilePhotoId: user.profilePhotoId } : {}),
       createdAt: user.createdAt.toISOString(),
       updatedAt: user.updatedAt.toISOString(),
