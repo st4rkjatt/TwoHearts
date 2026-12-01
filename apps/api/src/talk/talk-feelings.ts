@@ -1,5 +1,13 @@
 /** The same ids as the app's picker. A phone ignores one it does not know yet. */
-export const talkFeelings = ['sad', 'missing', 'bored', 'crying'] as const;
+export const talkFeelings = [
+  'happy',
+  'loved',
+  'calm',
+  'sad',
+  'missing',
+  'bored',
+  'crying',
+] as const;
 export type TalkFeelingId = (typeof talkFeelings)[number];
 
 /** Nobody stays sad on someone else's screen because they forgot to change it. */

@@ -270,6 +270,14 @@ describe('a feeling belongs to one couple', () => {
 });
 
 describe('parseSetFeeling', () => {
+  it.each(['happy', 'loved', 'calm', 'sad', 'missing', 'bored', 'crying', null])(
+    'takes %p',
+    (feeling) => {
+      const input = { clientActionId: 'a'.repeat(16), coupleId: 'c1', feeling };
+      expect(parseSetFeeling(input)).toEqual(input);
+    },
+  );
+
   it('takes only what it knows', () => {
     const input = { clientActionId: 'a'.repeat(16), coupleId: 'c1', feeling: null };
     expect(parseSetFeeling({ ...input, userId: 'someone-else', version: 99 })).toEqual(input);
