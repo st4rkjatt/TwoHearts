@@ -289,8 +289,16 @@ describe('a stranger from another couple', () => {
     expect(JSON.stringify(list.body)).not.toContain('only for Priya');
     const reaction = await call('patch', `/messages/${id}/reaction`, ravi.token, { emoji: '❤️' });
     expect(reaction.status).toBe(403);
-    const forged = await call('post', '/messages', ravi.token, { ...note('hi'), coupleId });
-    expect(forged.status).toBe(400);
+    const forged = await call('post', '/messages', ravi.token, {
+      ...note('forged'),
+      coupleId,
+    });
+    // Naming a couple can only refuse a message, never move it there.
+    expect(forged.status).toBe(403);
+    for (const { token } of [aman, priya, ravi]) {
+      const chat = await call('get', '/messages', token);
+      expect(JSON.stringify(chat.body)).not.toContain('forged');
+    }
   });
 
   it('cannot read or touch drawings', async () => {

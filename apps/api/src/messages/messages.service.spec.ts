@@ -28,7 +28,7 @@ describe('MessagesService', () => {
     await connect(a, b);
     await connect(c, d);
     const auth = (user: typeof a): AuthenticatedRequestUser => ({ id: user.id, email: user.email });
-    return { service, repository, a, b, c, d, auth };
+    return { service, repository, couples, a, b, c, d, auth };
   };
 
   it('keeps messages scoped to a couple, supports idempotent sends and shared reactions', async () => {
@@ -57,6 +57,31 @@ describe('MessagesService', () => {
     expect(await service.setReaction(auth(b), first.message.id, '🥰')).toMatchObject({
       reactions: [{ userId: b.id, emoji: '🥰' }],
     });
+  });
+
+  it('refuses a message that was written for another couple', async () => {
+    const { service, repository, couples, a, b, c, auth } = await setup();
+    const oldCouple = (await couples.getMyCouple(auth(a)))!.id;
+    const otherCouple = (await couples.getMyCouple(auth(c)))!.id;
+    const write = (coupleId?: string) => ({
+      kind: 'chat' as const,
+      content: 'only for you',
+      clientMessageId: `message-client-${coupleId ?? 'none'}`.slice(0, 64),
+      ...(coupleId ? { coupleId } : {}),
+    });
+    await expect(service.send(auth(a), write(otherCouple))).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(await service.send(auth(a), write(oldCouple))).toMatchObject({ created: true });
+    expect(await service.send(auth(a), write())).toMatchObject({ created: true });
+
+    // The same two people, but a new connection: the waiting message stays with the old one.
+    await couples.unpair(auth(b));
+    const code = await couples.generatePairingCode(auth(a));
+    const next = await couples.connect(auth(b), code.pairingCode);
+    const late = { ...write(oldCouple), clientMessageId: 'message-client-late-retry' };
+    await expect(service.send(auth(a), late)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(await repository.list(next.id, 10)).toEqual([]);
   });
 
   it('paginates messages and rejects invalid cursors', async () => {

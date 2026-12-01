@@ -9,6 +9,8 @@ export class SendMessageDto {
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   content!: string;
   @IsString() @Matches(/^[A-Za-z0-9_-]{16,64}$/) clientMessageId!: string;
+  /** The couple it was written for, so a late retry cannot reach a later partner. */
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(64) coupleId?: string;
 }
 
 export class ListMessagesDto {

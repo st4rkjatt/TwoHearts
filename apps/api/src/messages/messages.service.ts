@@ -47,9 +47,11 @@ export class MessagesService {
 
   async send(
     user: AuthenticatedRequestUser,
-    input: { kind: MessageKind; content: string; clientMessageId: string },
+    input: { kind: MessageKind; content: string; clientMessageId: string; coupleId?: string },
   ) {
     const coupleId = await this.coupleIdFor(user);
+    if (input.coupleId && input.coupleId !== coupleId)
+      throw new ForbiddenException('This message was written for another connection');
     const content = input.content.trim();
     if (!content || content.length > 2000)
       throw new BadRequestException('Message must contain 1–2000 characters');
