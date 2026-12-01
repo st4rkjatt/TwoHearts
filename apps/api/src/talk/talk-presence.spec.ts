@@ -28,7 +28,7 @@ async function build() {
   const live = new Set<{ data: Data }>();
   const sent: Sent[] = [];
   const presence = new TalkPresenceService(couples, users);
-  const gateway = new TalkGateway(couples, presence);
+  const gateway = new TalkGateway(couples, presence, {} as never);
   gateway.afterInit({
     in: (room: string) => ({
       fetchSockets: async () => [...live].filter(({ data }) => `user:${data.userId}` === room),

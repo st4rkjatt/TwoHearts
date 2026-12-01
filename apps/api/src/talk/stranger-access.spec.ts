@@ -111,6 +111,12 @@ class Phone {
   }
 }
 
+const feeling = (coupleId: string) => ({
+  clientActionId: randomUUID(),
+  coupleId,
+  feeling: 'missing',
+});
+
 type Person = { id: string; name: string; token: string; refresh: string };
 
 async function signUp(name: string): Promise<Person> {
@@ -356,6 +362,7 @@ describe('a stranger from another couple', () => {
     phones[0].send('arena_action', { action: 'throw_pillow' });
     await phones[0].ask('talk:leave');
     await phones[0].ask('talk:join');
+    expect(await phones[0].ask('talk:feeling:set', feeling(coupleId))).toMatchObject({ ok: true });
     await settle();
 
     expect(ravisPhone.heard).toEqual([]);
@@ -369,6 +376,7 @@ describe('a stranger from another couple', () => {
         'drawing:live:start',
         'arena_action',
         'talk:presence',
+        'talk:state',
         'notification:created',
       ]),
     );
@@ -380,6 +388,10 @@ describe('a stranger from another couple', () => {
     await ravisPhone.ask('drawing:leave', { streamId: 'priya-stream', coupleId });
     ravisPhone.send('arena_action', { action: 'throw_pillow', coupleId });
     await ravisPhone.ask('talk:leave', { coupleId });
+    expect(await ravisPhone.ask('talk:feeling:set', feeling(coupleId))).toEqual({
+      ok: false,
+      code: 'WRONG_COUPLE',
+    });
     for (const event of ['talk:presence', 'talk:state', 'couple:unpaired', 'message:created']) {
       ravisPhone.send(event, { coupleId, userId: aman.id, state: 'offline' });
     }
@@ -407,6 +419,10 @@ describe('someone without a partner', () => {
     }
     const phone = await Phone.connect(lone.token);
     expect(await phone.ask('talk:join')).toEqual({ ok: false, code: 'NOT_CONNECTED' });
+    expect(await phone.ask('talk:feeling:set', feeling('any-couple'))).toEqual({
+      ok: false,
+      code: 'NOT_CONNECTED',
+    });
     for (const event of ['couple:join', 'join_arena'])
       expect((await phone.ask(event)).ok).toBe(false);
     expect((await phone.ask('drawing:join', { streamId: 'x' })).ok).toBe(false);
@@ -454,6 +470,8 @@ describe('a former partner', () => {
     await call('post', '/messages', priya.token, note('after'));
     await exPhone.ask('drawing:stroke:start', stroke('ex'));
     await exPhone.ask('talk:leave');
+    expect((await exPhone.ask('talk:feeling:set', feeling(coupleId))).ok).toBe(false);
+    expect((await herPhone.ask('talk:feeling:set', feeling(coupleId))).ok).toBe(false);
     await settle();
     expect(exPhone.heard).toEqual([]);
     expect(herPhone.events()).toEqual(['message:created']);

@@ -1,5 +1,6 @@
 import {
   ConnectedSocket,
+  MessageBody,
   OnGatewayConnection,
   OnGatewayDisconnect,
   OnGatewayInit,
@@ -9,8 +10,12 @@ import {
 import type { Server, Socket } from 'socket.io';
 
 import { CouplesService } from '../couples/couples.service';
+import { MessageRateLimiter } from '../messages/message-rate-limiter';
 import { socketOptions } from '../messages/socket-origin';
+import { userRoom } from '../messages/socket-rooms';
+import { parseSetFeeling } from './talk-feelings';
 import { TalkPresence, TalkPresenceService } from './talk-presence.service';
+import { TalkService } from './talk.service';
 
 // MessagesGateway checks the login token for every socket and sets userId.
 type TalkSocket = Socket & {
@@ -21,14 +26,34 @@ type JoinReply =
   | { ok: true; coupleId: string; partner: TalkPresence; serverNow: string }
   | { ok: false; code: 'NOT_SIGNED_IN' | 'NOT_CONNECTED' };
 
+type ActionReply =
+  | { ok: true; version: number; serverNow: string }
+  | {
+      ok: false;
+      code:
+        | 'NOT_SIGNED_IN'
+        | 'NOT_CONNECTED'
+        | 'WRONG_COUPLE'
+        | 'BAD_REQUEST'
+        | 'TOO_FAST'
+        | 'TRY_AGAIN';
+    };
+
+const FEELINGS_PER_MINUTE = 30;
+
 @WebSocketGateway(socketOptions)
 export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
   constructor(
     private readonly couplesService: CouplesService,
     private readonly presence: TalkPresenceService,
+    private readonly talk: TalkService,
   ) {}
 
+  private server?: Server;
+  private readonly feelingLimit = new MessageRateLimiter(FEELINGS_PER_MINUTE, 60_000);
+
   afterInit(server: Server): void {
+    this.server = server;
     this.presence.attach(server);
   }
 
@@ -72,6 +97,36 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
       client.data.activeTalkCoupleId = undefined;
       await this.presence.announce(userId);
       return { ok: true };
+    });
+  }
+
+  /** Works from Home as well, so it does not ask for a talk:join first. */
+  @SubscribeMessage('talk:feeling:set')
+  setFeeling(
+    @ConnectedSocket() client: TalkSocket,
+    @MessageBody() body: unknown,
+  ): Promise<ActionReply> {
+    return this.inOrder(client, async () => {
+      const userId = client.data.userId;
+      if (!userId) return { ok: false, code: 'NOT_SIGNED_IN' };
+      const input = parseSetFeeling(body);
+      if (!input) return { ok: false, code: 'BAD_REQUEST' };
+      try {
+        this.feelingLimit.assertAllowed(userId);
+      } catch {
+        return { ok: false, code: 'TOO_FAST' };
+      }
+      try {
+        const result = await this.talk.setFeeling(userId, input);
+        if (!result.ok) return result;
+        for (const member of result.members) {
+          this.server?.to(userRoom(member)).emit('talk:state', result.state);
+        }
+        return { ok: true, version: result.state.version, serverNow: result.state.serverNow };
+      } catch {
+        // The phone keeps it and asks again; the same action never counts twice.
+        return { ok: false, code: 'TRY_AGAIN' };
+      }
     });
   }
 

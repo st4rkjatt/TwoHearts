@@ -1,6 +1,8 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument } from 'mongoose';
 
+import type { TalkFeeling } from './talk-feelings';
+
 export type TalkSessionDocument = HydratedDocument<TalkSession>;
 
 /** What a couple's two phones must agree on. Names, looks and rooms stay on the users. */
@@ -12,6 +14,14 @@ export class TalkSession {
   /** Goes up by one with every change, so a phone can tell an old state from a new one. */
   @Prop({ required: true, min: 1 })
   version!: number;
+
+  /** By user id. Removed together with the session when the couple ends. */
+  @Prop({ type: Object, default: {} })
+  feelings?: Record<string, TalkFeeling>;
+
+  /** The latest actions, so one that is sent again counts once. */
+  @Prop({ type: [String], default: [] })
+  recentActions?: string[];
 }
 
 export const TalkSessionSchema = SchemaFactory.createForClass(TalkSession);

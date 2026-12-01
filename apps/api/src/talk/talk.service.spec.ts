@@ -7,6 +7,7 @@ import { UsersService } from '../users/users.service';
 import {
   InMemoryTalkSessionsRepository,
   MongoTalkSessionsRepository,
+  RECENT_ACTIONS,
 } from './talk-sessions.repository';
 import { TalkPresenceService } from './talk-presence.service';
 import { TalkService } from './talk.service';
@@ -151,7 +152,38 @@ describe('MongoTalkSessionsRepository', () => {
       )
       .mockReturnValueOnce(chain(async () => ({ coupleId: 'c1', version: 7 })));
     const repository = new MongoTalkSessionsRepository({ findOneAndUpdate } as never);
-    await expect(repository.ensure('c1')).resolves.toEqual({ coupleId: 'c1', version: 7 });
+    await expect(repository.ensure('c1')).resolves.toEqual({
+      coupleId: 'c1',
+      version: 7,
+      feelings: {},
+    });
+  });
+
+  const change = {
+    coupleId: 'c1',
+    userId: '65f0c0ffee',
+    clientActionId: 'action-000000001',
+    feeling: null,
+  };
+
+  it('changes one field of one person, once per action', async () => {
+    const findOneAndUpdate = jest.fn(() =>
+      chain(async () => ({ coupleId: 'c1', version: 8, feelings: {} })),
+    );
+    const repository = new MongoTalkSessionsRepository({ findOneAndUpdate } as never);
+    await repository.setFeeling(change);
+    const [filter, update] = findOneAndUpdate.mock.calls[0] as unknown as [unknown, unknown];
+    expect(filter).toEqual({ coupleId: 'c1', recentActions: { $ne: 'action-000000001' } });
+    expect(update).toMatchObject({
+      $unset: { 'feelings.65f0c0ffee': 1 },
+      $inc: { version: 1 },
+      $push: { recentActions: { $each: ['action-000000001'], $slice: -RECENT_ACTIONS } },
+    });
+  });
+
+  it.each(['a.b', '$where', '', 'a b'])('never builds a field name from %p', async (userId) => {
+    const repository = new MongoTalkSessionsRepository({} as never);
+    await expect(repository.setFeeling({ ...change, userId })).rejects.toThrow('Unexpected');
   });
 
   it('does not hide a real database failure', async () => {
