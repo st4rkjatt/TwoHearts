@@ -158,6 +158,7 @@ describe('MongoTalkSessionsRepository', () => {
       feelings: {},
       flowers: {},
       pickedUp: {},
+      knockAgainAt: {},
     });
   });
 

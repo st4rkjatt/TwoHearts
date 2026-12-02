@@ -22,11 +22,25 @@ import {
 } from './talk-flowers';
 import { TalkPresence, TalkPresenceService } from './talk-presence.service';
 import {
-  FlowerOutcome,
+  ActionOutcome,
   StoredTalkSession,
   TALK_SESSIONS_REPOSITORY,
   TalkSessionsRepository,
 } from './talk-sessions.repository';
+import {
+  cancel,
+  knock,
+  leave,
+  PublicTalkVisit,
+  respond,
+  RespondInput,
+  toPublicKnockAgain,
+  toPublicVisit,
+  VisitInput,
+  VisitRefusal,
+  VisitStep,
+  Visiting,
+} from './talk-visits';
 
 export interface TalkMember {
   id: string;
@@ -44,6 +58,8 @@ export interface PublicTalkSession {
   partner: TalkMember & { feeling?: PublicTalkFeeling; presence: TalkPresence };
   flowers: PublicTalkState['flowers'];
   pickedUp: PublicTalkState['pickedUp'];
+  visit: PublicTalkState['visit'];
+  knockAgainAt: PublicTalkState['knockAgainAt'];
 }
 
 /** What changes while both are there. The same for both phones; an older version is ignored. */
@@ -57,13 +73,17 @@ export interface PublicTalkState {
   flowers: Record<string, PublicTalkFlower>;
   /** Roses picked up a moment ago, by user id. */
   pickedUp: Record<string, PublicPickedUpFlower>;
+  /** The visit that is going on, or ended a moment ago. */
+  visit: PublicTalkVisit | null;
+  /** Who was told "not now" and has to let it be until then, by user id. */
+  knockAgainAt: Record<string, string>;
 }
 
 export type TalkActionResult =
   | { ok: true; state: PublicTalkState; members: string[] }
   | { ok: false; code: 'NOT_CONNECTED' | 'WRONG_COUPLE' }
   /** With how it really is, so that phone can catch up. */
-  | { ok: false; code: 'FLOWER_WAITING' | 'FLOWER_GONE'; state: PublicTalkState };
+  | { ok: false; code: 'FLOWER_WAITING' | 'FLOWER_GONE' | VisitRefusal; state: PublicTalkState };
 
 function toPublicState(session: StoredTalkSession, now: Date): PublicTalkState {
   const feelings: Record<string, PublicTalkFeeling> = {};
@@ -78,6 +98,8 @@ function toPublicState(session: StoredTalkSession, now: Date): PublicTalkState {
     feelings,
     flowers: toPublicFlowers(session.flowers),
     pickedUp: toPublicPickUps(session.pickedUp, now),
+    visit: toPublicVisit(session.visit, now),
+    knockAgainAt: toPublicKnockAgain(session.knockAgainAt, now),
   };
 }
 
@@ -216,11 +238,49 @@ export class TalkService implements OnModuleInit {
     );
   }
 
+  /** At the partner's door. */
+  knock(userId: string, input: TalkActionInput): Promise<TalkActionResult> {
+    return this.visit(userId, input, (visiting, now, host) =>
+      knock(visiting, { id: input.clientActionId, guest: userId, host, now }),
+    );
+  }
+
+  respond(userId: string, input: RespondInput): Promise<TalkActionResult> {
+    return this.visit(userId, input, (visiting, now) =>
+      respond(visiting, { ...input, userId, now }),
+    );
+  }
+
+  cancelKnock(userId: string, input: VisitInput): Promise<TalkActionResult> {
+    return this.visit(userId, input, (visiting, now) =>
+      cancel(visiting, { ...input, userId, now }),
+    );
+  }
+
+  leaveVisit(userId: string, input: VisitInput): Promise<TalkActionResult> {
+    return this.visit(userId, input, (visiting, now) => leave(visiting, { ...input, now }));
+  }
+
+  private visit(
+    userId: string,
+    input: TalkActionInput,
+    step: (visiting: Visiting, now: Date, partnerId: string) => VisitStep,
+  ): Promise<TalkActionResult> {
+    const now = new Date();
+    return this.act(userId, input, (partnerId) =>
+      this.sessions.changeVisit({
+        coupleId: input.coupleId,
+        clientActionId: input.clientActionId,
+        step: (visiting) => step(visiting, now, partnerId),
+      }),
+    );
+  }
+
   /** Every change goes through here: only for that couple, and never after it has ended. */
   private async act(
     userId: string,
     { coupleId }: TalkActionInput,
-    change: (partnerId: string) => Promise<FlowerOutcome | undefined>,
+    change: (partnerId: string) => Promise<ActionOutcome | undefined>,
     refused: 'FLOWER_WAITING' | 'FLOWER_GONE' = 'FLOWER_GONE',
   ): Promise<TalkActionResult> {
     const couple = await this.connectedCouple(userId);
@@ -234,7 +294,7 @@ export class TalkService implements OnModuleInit {
       return { ok: false, code: 'NOT_CONNECTED' };
     }
     const state = toPublicState(outcome.session, new Date());
-    if (!outcome.done) return { ok: false, code: refused, state };
+    if (!outcome.done) return { ok: false, code: outcome.refused ?? refused, state };
     return { ok: true, state, members: [userId, couple.partner.id] };
   }
 

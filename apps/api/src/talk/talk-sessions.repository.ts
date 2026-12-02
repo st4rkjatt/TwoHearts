@@ -5,10 +5,11 @@ import { Model } from 'mongoose';
 import type { TalkFeeling } from './talk-feelings';
 import type { PickedUpFlower, TalkFlower } from './talk-flowers';
 import { TalkSession } from './talk-session.schema';
+import type { TalkVisit, VisitRefusal, Visiting, VisitStep } from './talk-visits';
 
 export const TALK_SESSIONS_REPOSITORY = Symbol('TALK_SESSIONS_REPOSITORY');
 
-export interface StoredTalkSession {
+export interface StoredTalkSession extends Visiting {
   coupleId: string;
   version: number;
   /** By user id, expired ones included. */
@@ -42,11 +43,21 @@ export interface FlowerPickUp {
 }
 
 /** `done` is also the answer to an action that was already counted. */
-export interface FlowerOutcome {
+export interface ActionOutcome {
   session: StoredTalkSession;
   done: boolean;
+  refused?: VisitRefusal;
 }
 
+export interface VisitChange {
+  coupleId: string;
+  clientActionId: string;
+  /** May be asked more than once, when someone else changes the session at the same moment. */
+  step: (now: Visiting) => VisitStep;
+}
+
+/** Two phones cannot keep getting in each other's way for longer. */
+const VISIT_TRIES = 8;
 /** Enough for every retry that can still be on its way. */
 export const RECENT_ACTIONS = 20;
 
@@ -59,9 +70,11 @@ export interface TalkSessionsRepository {
    */
   setFeeling(change: FeelingChange): Promise<StoredTalkSession | undefined>;
   /** Not done while another rose is still waiting for that person. */
-  sendFlower(send: FlowerSend): Promise<FlowerOutcome | undefined>;
+  sendFlower(send: FlowerSend): Promise<ActionOutcome | undefined>;
   /** Not done when that rose is no longer waiting, so it is picked up exactly once. */
-  pickUpFlower(pickUp: FlowerPickUp): Promise<FlowerOutcome | undefined>;
+  pickUpFlower(pickUp: FlowerPickUp): Promise<ActionOutcome | undefined>;
+  /** One step of a visit, as one step in the database. */
+  changeVisit(change: VisitChange): Promise<ActionOutcome | undefined>;
   remove(coupleId: string): Promise<void>;
 }
 
@@ -71,6 +84,8 @@ function toStored(value: {
   feelings?: Record<string, TalkFeeling>;
   flowers?: Record<string, TalkFlower>;
   pickedUp?: Record<string, PickedUpFlower>;
+  visit?: TalkVisit;
+  knockAgainAt?: Record<string, Date>;
 }): StoredTalkSession {
   return {
     coupleId: value.coupleId,
@@ -78,6 +93,8 @@ function toStored(value: {
     feelings: { ...(value.feelings ?? {}) },
     flowers: { ...(value.flowers ?? {}) },
     pickedUp: { ...(value.pickedUp ?? {}) },
+    ...(value.visit ? { visit: value.visit } : {}),
+    knockAgainAt: { ...(value.knockAgainAt ?? {}) },
   };
 }
 
@@ -92,6 +109,7 @@ export class InMemoryTalkSessionsRepository implements TalkSessionsRepository {
       feelings: {},
       flowers: {},
       pickedUp: {},
+      knockAgainAt: {},
       recentActions: [],
     };
     this.sessions.set(coupleId, session);
@@ -132,6 +150,24 @@ export class InMemoryTalkSessionsRepository implements TalkSessionsRepository {
       this.count(session, clientActionId);
     }
     return { session: toStored(session), done: seen || waiting };
+  }
+
+  async changeVisit({ clientActionId, coupleId, step }: VisitChange) {
+    const session = this.sessions.get(coupleId);
+    if (!session) return undefined;
+    if (session.recentActions.includes(clientActionId)) {
+      return { session: toStored(session), done: true };
+    }
+    const result = step(toStored(session));
+    if ('refused' in result) {
+      return { session: toStored(session), done: false, refused: result.refused };
+    }
+    if ('to' in result) {
+      session.visit = result.to.visit;
+      session.knockAgainAt = result.to.knockAgainAt;
+      this.count(session, clientActionId);
+    }
+    return { session: toStored(session), done: true };
   }
 
   private count(session: StoredTalkSession & { recentActions: string[] }, action: string): void {
@@ -246,6 +282,29 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
     const now = await this.model.findOne({ coupleId }).lean().exec();
     if (!now) return undefined;
     return { session: toStored(now), done: now.recentActions?.includes(clientActionId) ?? false };
+  }
+
+  async changeVisit({ clientActionId, coupleId, step }: VisitChange) {
+    for (let i = 0; i < VISIT_TRIES; i += 1) {
+      const now = await this.model.findOne({ coupleId }).lean().exec();
+      if (!now) return undefined;
+      const session = toStored(now);
+      if (now.recentActions?.includes(clientActionId)) return { session, done: true };
+      const result = step(session);
+      if ('refused' in result) return { session, done: false, refused: result.refused };
+      if ('done' in result) return { session, done: true };
+      // Every change counts the version up, so this only succeeds on what was just looked at.
+      const changed = await this.model
+        .findOneAndUpdate(
+          { coupleId, version: now.version },
+          { $set: result.to, ...counted(clientActionId) },
+          { new: true },
+        )
+        .lean()
+        .exec();
+      if (changed) return { session: toStored(changed), done: true };
+    }
+    throw new Error('The session keeps changing');
   }
 
   async remove(coupleId: string): Promise<void> {

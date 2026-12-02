@@ -18,6 +18,7 @@ import { parseSetFeeling } from './talk-feelings';
 import { parsePickUpFlower } from './talk-flowers';
 import { TalkPresence, TalkPresenceService } from './talk-presence.service';
 import { TalkActionResult, TalkService } from './talk.service';
+import { parseVisitAction, parseVisitAnswer } from './talk-visits';
 
 // MessagesGateway checks the login token for every socket and sets userId.
 type TalkSocket = Socket & {
@@ -35,6 +36,8 @@ type ActionReply =
 
 const FEELINGS_PER_MINUTE = 30;
 const FLOWER_ACTIONS_PER_MINUTE = 30;
+const KNOCKS_PER_MINUTE = 10;
+const VISIT_ACTIONS_PER_MINUTE = 60;
 
 @WebSocketGateway(socketOptions)
 export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
@@ -47,6 +50,9 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   private server?: Server;
   private readonly feelingLimit = new MessageRateLimiter(FEELINGS_PER_MINUTE, 60_000);
   private readonly flowerLimit = new MessageRateLimiter(FLOWER_ACTIONS_PER_MINUTE, 60_000);
+  private readonly knockLimit = new MessageRateLimiter(KNOCKS_PER_MINUTE, 60_000);
+  /** Apart from knocking: ending a moment must always be possible. */
+  private readonly visitLimit = new MessageRateLimiter(VISIT_ACTIONS_PER_MINUTE, 60_000);
 
   afterInit(server: Server): void {
     this.server = server;
@@ -134,6 +140,43 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     const { userId } = client.data;
     if (reply.ok && userId && input) void this.flowerIsSeen(userId, input.flowerId);
     return reply;
+  }
+
+  @SubscribeMessage('talk:visit:knock')
+  knock(@ConnectedSocket() client: TalkSocket, @MessageBody() body: unknown): Promise<ActionReply> {
+    return this.act(client, this.knockLimit, parseTalkAction(body), (userId, input) =>
+      this.talk.knock(userId, input),
+    );
+  }
+
+  @SubscribeMessage('talk:visit:respond')
+  respond(
+    @ConnectedSocket() client: TalkSocket,
+    @MessageBody() body: unknown,
+  ): Promise<ActionReply> {
+    return this.act(client, this.visitLimit, parseVisitAnswer(body), (userId, input) =>
+      this.talk.respond(userId, input),
+    );
+  }
+
+  @SubscribeMessage('talk:visit:cancel')
+  cancelKnock(
+    @ConnectedSocket() client: TalkSocket,
+    @MessageBody() body: unknown,
+  ): Promise<ActionReply> {
+    return this.act(client, this.visitLimit, parseVisitAction(body), (userId, input) =>
+      this.talk.cancelKnock(userId, input),
+    );
+  }
+
+  @SubscribeMessage('talk:visit:leave')
+  leaveVisit(
+    @ConnectedSocket() client: TalkSocket,
+    @MessageBody() body: unknown,
+  ): Promise<ActionReply> {
+    return this.act(client, this.visitLimit, parseVisitAction(body), (userId, input) =>
+      this.talk.leaveVisit(userId, input),
+    );
   }
 
   private async tellAboutFlower(userId: string, input: TalkActionInput): Promise<void> {

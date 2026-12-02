@@ -88,6 +88,8 @@ describe('a live feeling', () => {
         },
         flowers: {},
         pickedUp: {},
+        visit: null,
+        knockAgainAt: {},
       });
     }
   });

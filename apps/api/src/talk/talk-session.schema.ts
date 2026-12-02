@@ -3,6 +3,7 @@ import { HydratedDocument } from 'mongoose';
 
 import type { TalkFeeling } from './talk-feelings';
 import type { PickedUpFlower, TalkFlower } from './talk-flowers';
+import type { TalkVisit } from './talk-visits';
 
 export type TalkSessionDocument = HydratedDocument<TalkSession>;
 
@@ -27,6 +28,14 @@ export class TalkSession {
   /** The last rose each person picked up, by user id. */
   @Prop({ type: Object, default: {} })
   pickedUp?: Record<string, PickedUpFlower>;
+
+  /** The last visit, running or over. */
+  @Prop({ type: Object })
+  visit?: TalkVisit;
+
+  /** Until when a guest who was told "not now" lets it be, by user id. */
+  @Prop({ type: Object, default: {} })
+  knockAgainAt?: Record<string, Date>;
 
   /** The latest actions, so one that is sent again counts once. */
   @Prop({ type: [String], default: [] })
