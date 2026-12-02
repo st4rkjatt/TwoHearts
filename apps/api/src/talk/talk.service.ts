@@ -220,6 +220,51 @@ export class TalkService implements OnModuleInit {
     return { recipientId, notification: told.notification, unreadCount: told.unreadCount };
   }
 
+  /** Only to someone who is not in Talk; there the knock at their door tells (T5.7). */
+  async tellAboutKnock(
+    userId: string,
+    { clientActionId: visitId, coupleId }: TalkActionInput,
+  ): Promise<{ recipientId: string; notification: unknown; unreadCount: number } | undefined> {
+    const couple = await this.connectedCouple(userId);
+    if (!this.notifications || couple?.id !== coupleId) return undefined;
+    const recipientId = couple.partner.id;
+    if ((await this.presence.presenceOf(recipientId, coupleId)).state === 'in_talk') {
+      return undefined;
+    }
+    // A knock that comes again may have been answered, or let go, long ago.
+    const session = await this.sessions.ensure(coupleId);
+    const visit = toPublicVisit(session.visit, new Date());
+    if (visit?.id !== visitId || visit.state !== 'knocking' || visit.host !== recipientId) {
+      return undefined;
+    }
+    const told = await this.notifications.notifyKnock({
+      recipientUserId: recipientId,
+      actorUserId: userId,
+      coupleId,
+      visitId,
+    });
+    if (!told.created) return undefined;
+    const { avatarLook } = await this.usersService.findById(userId);
+    void this.notifications
+      .sendMoodCard(recipientId, {
+        eventId: visitId,
+        senderName: told.actorName,
+        avatarLook,
+        mood: 'romantic',
+        pose: 'HappyMakeUp',
+        message: told.body,
+        actionType: 'knock',
+      })
+      .catch(() => undefined);
+    return { recipientId, notification: told.notification, unreadCount: told.unreadCount };
+  }
+
+  /** Answered: nothing is left to read about the knock. */
+  async knockIsSeen(userId: string, visitId: string): Promise<{ unreadCount: number } | undefined> {
+    if (!this.notifications) return undefined;
+    return { unreadCount: await this.notifications.markKnockNotificationRead(userId, visitId) };
+  }
+
   /** Nothing is left to read about a rose that has been picked up. */
   async flowerIsSeen(
     userId: string,

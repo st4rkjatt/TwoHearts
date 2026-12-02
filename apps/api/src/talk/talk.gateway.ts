@@ -143,20 +143,32 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   }
 
   @SubscribeMessage('talk:visit:knock')
-  knock(@ConnectedSocket() client: TalkSocket, @MessageBody() body: unknown): Promise<ActionReply> {
-    return this.act(client, this.knockLimit, parseTalkAction(body), (userId, input) =>
-      this.talk.knock(userId, input),
-    );
-  }
-
-  @SubscribeMessage('talk:visit:respond')
-  respond(
+  async knock(
     @ConnectedSocket() client: TalkSocket,
     @MessageBody() body: unknown,
   ): Promise<ActionReply> {
-    return this.act(client, this.visitLimit, parseVisitAnswer(body), (userId, input) =>
-      this.talk.respond(userId, input),
+    const input = parseTalkAction(body);
+    const reply = await this.act(client, this.knockLimit, input, (userId, action) =>
+      this.talk.knock(userId, action),
     );
+    const { userId } = client.data;
+    // Afterwards: the knock is at the door whether or not anyone could be told.
+    if (reply.ok && userId && input) void this.tellAboutKnock(userId, input);
+    return reply;
+  }
+
+  @SubscribeMessage('talk:visit:respond')
+  async respond(
+    @ConnectedSocket() client: TalkSocket,
+    @MessageBody() body: unknown,
+  ): Promise<ActionReply> {
+    const input = parseVisitAnswer(body);
+    const reply = await this.act(client, this.visitLimit, input, (userId, answer) =>
+      this.talk.respond(userId, answer),
+    );
+    const { userId } = client.data;
+    if (reply.ok && userId && input) void this.knockIsSeen(userId, input.visitId);
+    return reply;
   }
 
   @SubscribeMessage('talk:visit:cancel')
@@ -189,6 +201,28 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
         .emit('notification:created', { notification, unreadCount });
     } catch {
       // The rose waits in Talk all the same.
+    }
+  }
+
+  private async tellAboutKnock(userId: string, input: TalkActionInput): Promise<void> {
+    try {
+      const told = await this.talk.tellAboutKnock(userId, input);
+      if (!told) return;
+      const { notification, recipientId, unreadCount } = told;
+      this.server
+        ?.to(userRoom(recipientId))
+        .emit('notification:created', { notification, unreadCount });
+    } catch {
+      // The knock is at the door all the same.
+    }
+  }
+
+  private async knockIsSeen(userId: string, entityId: string): Promise<void> {
+    try {
+      const seen = await this.talk.knockIsSeen(userId, entityId);
+      if (seen) this.server?.to(userRoom(userId)).emit('notification:read', { entityId, ...seen });
+    } catch {
+      // Only the badge is late.
     }
   }
 

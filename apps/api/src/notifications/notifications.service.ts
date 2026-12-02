@@ -301,6 +301,36 @@ export class NotificationsService {
     return this.appNotifications.markReadByEntity(userId, 'interaction', flowerId, new Date());
   }
 
+  /** Someone knocked on a door in Talk while its owner was not there (T5.7). */
+  async notifyKnock(params: {
+    recipientUserId: string;
+    actorUserId: string;
+    coupleId: string;
+    visitId: string;
+  }) {
+    const actorName = await this.actorLabel(params.actorUserId);
+    const body = 'Open Talk to see if they are still at your door.';
+    const result = await this.appNotifications.createIdempotent({
+      userId: params.recipientUserId,
+      coupleId: params.coupleId,
+      actorUserId: params.actorUserId,
+      kind: 'interaction',
+      title: `${actorName} knocked while you were away`,
+      body,
+      // As for a rose: an app without Talk opens Home, a newer one opens Talk.
+      targetRoute: '/home',
+      targetParams: { interaction: 'knock' },
+      entityId: params.visitId,
+      dedupeKey: `knock:${params.visitId}`,
+    });
+    const unreadCount = await this.appNotifications.countUnread(params.recipientUserId);
+    return { ...result, unreadCount, actorName, body };
+  }
+
+  async markKnockNotificationRead(userId: string, visitId: string) {
+    return this.appNotifications.markReadByEntity(userId, 'interaction', visitId, new Date());
+  }
+
   async verifyOverlayActionDevice(installationId: string, secret: string): Promise<string | null> {
     const device = await this.devices.findByInstallationId(installationId);
     if (!device?.overlayActionSecretHash) return null;
