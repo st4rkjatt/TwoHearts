@@ -10,14 +10,20 @@ export class User {
   @Prop({ required: true, lowercase: true, trim: true })
   email!: string;
 
-  @Prop({ required: true, select: false })
-  passwordHash!: string;
+  @Prop({ type: String, select: false })
+  passwordHash?: string;
+
+  @Prop({ type: String, select: false })
+  firebaseUid?: string;
 
   @Prop({ required: true, trim: true, minlength: 1, maxlength: 80 })
   displayName!: string;
 
-  @Prop({ required: true, trim: true, maxlength: 80 })
+  @Prop({ type: String, default: '', trim: true, maxlength: 80 })
   city!: string;
+
+  @Prop({ type: String, enum: ['Male', 'Female'] })
+  sex?: 'Male' | 'Female';
 
   @Prop({ type: String, enum: [...avatarLooks] })
   avatarLook?: AvatarLook;
@@ -27,6 +33,9 @@ export class User {
 
   @Prop({ type: String })
   dateOfBirth?: string;
+
+  @Prop({ type: Number, min: 5, max: 80 })
+  age?: number | null;
 
   @Prop({ type: String })
   relationshipStartDate?: string;
@@ -49,6 +58,9 @@ export class User {
   @Prop({ type: String, maxlength: 200 })
   profilePhotoId?: string;
 
+  @Prop({ type: String, maxlength: 2048 })
+  profilePhotoUrl?: string;
+
   @Prop({ type: String, select: false, index: true })
   coupleId?: string;
 
@@ -67,3 +79,4 @@ export class User {
 
 export const UserSchema = SchemaFactory.createForClass(User);
 UserSchema.index({ email: 1 }, { unique: true });
+UserSchema.index({ firebaseUid: 1 }, { unique: true, sparse: true });

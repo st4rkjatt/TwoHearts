@@ -7,23 +7,31 @@ import { randomUUID } from 'node:crypto';
 
 import { User, UserDocument } from './user.schema';
 
+export function isDuplicateUser(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 11000;
+}
+
 export const USERS_REPOSITORY = Symbol('USERS_REPOSITORY');
 
 export interface StoredUser {
   id: string;
   email: string;
-  passwordHash: string;
+  passwordHash?: string;
+  firebaseUid?: string;
   displayName: string;
   city: string;
+  sex?: 'Male' | 'Female';
   avatarLook?: AvatarLook;
   livingRoomId?: LivingRoomId;
   dateOfBirth?: string;
+  age?: number | null;
   relationshipStartDate?: string;
   mood?: string;
   shareMood?: boolean;
   lastSeenAt?: Date;
   shareLastSeen?: boolean;
   profilePhotoId?: string;
+  profilePhotoUrl?: string;
   coupleId?: string;
   refreshTokenHash?: string;
   refreshTokenExpiresAt?: Date;
@@ -35,11 +43,14 @@ export interface StoredUser {
 
 export interface CreateStoredUser {
   email: string;
-  passwordHash: string;
+  passwordHash?: string;
+  firebaseUid?: string;
   displayName: string;
   city: string;
+  sex?: 'Male' | 'Female';
   avatarLook?: AvatarLook;
   dateOfBirth?: string;
+  age?: number | null;
   relationshipStartDate?: string;
   mood?: string;
   shareMood?: boolean;
@@ -48,15 +59,18 @@ export interface CreateStoredUser {
 export interface UpdateStoredUser {
   displayName?: string;
   city?: string;
+  sex?: 'Male' | 'Female';
   avatarLook?: AvatarLook;
   livingRoomId?: LivingRoomId;
   dateOfBirth?: string;
+  age?: number | null;
   relationshipStartDate?: string;
   mood?: string;
   shareMood?: boolean;
   lastSeenAt?: Date;
   shareLastSeen?: boolean;
   profilePhotoId?: string;
+  profilePhotoUrl?: string;
   coupleId?: string;
   refreshTokenHash?: string;
   refreshTokenExpiresAt?: Date;
@@ -67,6 +81,8 @@ export interface UpdateStoredUser {
 
 export interface UsersRepository {
   findByEmail(email: string): Promise<StoredUser | undefined>;
+  findByFirebaseUid(uid: string): Promise<StoredUser | undefined>;
+  linkFirebaseUid(id: string, uid: string, passwordHash: string): Promise<StoredUser | undefined>;
   findById(id: string): Promise<StoredUser | undefined>;
   findByResetTokenHash(tokenHash: string): Promise<StoredUser | undefined>;
   create(input: CreateStoredUser): Promise<StoredUser>;
@@ -79,12 +95,15 @@ function toStoredUser(value: UserDocument | Record<string, unknown>): StoredUser
   return {
     id,
     email: String(raw.email),
-    passwordHash: String(raw.passwordHash),
+    ...(raw.passwordHash ? { passwordHash: raw.passwordHash } : {}),
+    ...(raw.firebaseUid ? { firebaseUid: raw.firebaseUid } : {}),
     displayName: String(raw.displayName),
-    city: String(raw.city),
+    city: raw.city ?? '',
+    ...(raw.sex ? { sex: raw.sex } : {}),
     ...(raw.avatarLook ? { avatarLook: raw.avatarLook } : {}),
     ...(raw.livingRoomId ? { livingRoomId: raw.livingRoomId } : {}),
     ...(raw.dateOfBirth ? { dateOfBirth: String(raw.dateOfBirth) } : {}),
+    ...(raw.age !== undefined ? { age: raw.age } : {}),
     ...(raw.relationshipStartDate
       ? { relationshipStartDate: String(raw.relationshipStartDate) }
       : {}),
@@ -93,6 +112,7 @@ function toStoredUser(value: UserDocument | Record<string, unknown>): StoredUser
     ...(raw.lastSeenAt instanceof Date ? { lastSeenAt: raw.lastSeenAt } : {}),
     shareLastSeen: raw.shareLastSeen !== false,
     ...(raw.profilePhotoId ? { profilePhotoId: String(raw.profilePhotoId) } : {}),
+    ...(raw.profilePhotoUrl ? { profilePhotoUrl: raw.profilePhotoUrl } : {}),
     ...(raw.coupleId ? { coupleId: String(raw.coupleId) } : {}),
     ...(raw.refreshTokenHash ? { refreshTokenHash: String(raw.refreshTokenHash) } : {}),
     ...(raw.refreshTokenExpiresAt instanceof Date
@@ -117,6 +137,29 @@ export class InMemoryUsersRepository implements UsersRepository {
     return [...this.users.values()].find((user) => user.email === email);
   }
 
+  async findByFirebaseUid(uid: string): Promise<StoredUser | undefined> {
+    return [...this.users.values()].find((user) => user.firebaseUid === uid);
+  }
+
+  async linkFirebaseUid(
+    id: string,
+    uid: string,
+    passwordHash: string,
+  ): Promise<StoredUser | undefined> {
+    const user = this.users.get(id);
+    if (
+      !user ||
+      user.passwordHash !== passwordHash ||
+      (user.firebaseUid && user.firebaseUid !== uid)
+    )
+      return undefined;
+    if ([...this.users.values()].some((other) => other.id !== id && other.firebaseUid === uid))
+      return undefined;
+    const updated = { ...user, firebaseUid: uid, updatedAt: new Date() };
+    this.users.set(id, updated);
+    return updated;
+  }
+
   async findById(id: string): Promise<StoredUser | undefined> {
     return this.users.get(id);
   }
@@ -126,6 +169,14 @@ export class InMemoryUsersRepository implements UsersRepository {
   }
 
   async create(input: CreateStoredUser): Promise<StoredUser> {
+    if (
+      [...this.users.values()].some(
+        (user) =>
+          user.email === input.email ||
+          (input.firebaseUid && user.firebaseUid === input.firebaseUid),
+      )
+    )
+      throw Object.assign(new Error('An account already exists'), { code: 11000 });
     const now = new Date();
     const user: StoredUser = { id: randomUUID(), ...input, createdAt: now, updatedAt: now };
     this.users.set(user.id, user);
@@ -149,18 +200,53 @@ export class MongoUsersRepository implements UsersRepository {
     const value = await this.model
       .findOne({ email })
       .select(
-        '+passwordHash +refreshTokenHash +refreshTokenExpiresAt +passwordResetTokenHash +passwordResetExpiresAt +coupleId',
+        '+firebaseUid +passwordHash +refreshTokenHash +refreshTokenExpiresAt +passwordResetTokenHash +passwordResetExpiresAt +coupleId',
       )
       .lean()
       .exec();
     return value ? toStoredUser(value) : undefined;
   }
 
+  async findByFirebaseUid(uid: string): Promise<StoredUser | undefined> {
+    const value = await this.model
+      .findOne({ firebaseUid: uid })
+      .select('+firebaseUid')
+      .lean()
+      .exec();
+    return value ? toStoredUser(value) : undefined;
+  }
+
+  async linkFirebaseUid(
+    id: string,
+    uid: string,
+    passwordHash: string,
+  ): Promise<StoredUser | undefined> {
+    try {
+      const value = await this.model
+        .findOneAndUpdate(
+          {
+            _id: id,
+            passwordHash,
+            $or: [{ firebaseUid: { $exists: false } }, { firebaseUid: uid }],
+          },
+          { $set: { firebaseUid: uid } },
+          { new: true },
+        )
+        .select('+firebaseUid')
+        .lean()
+        .exec();
+      return value ? toStoredUser(value) : undefined;
+    } catch (error) {
+      if (isDuplicateUser(error)) return undefined;
+      throw error;
+    }
+  }
+
   async findById(id: string): Promise<StoredUser | undefined> {
     const value = await this.model
       .findById(id)
       .select(
-        '+passwordHash +refreshTokenHash +refreshTokenExpiresAt +passwordResetTokenHash +passwordResetExpiresAt +coupleId',
+        '+firebaseUid +passwordHash +refreshTokenHash +refreshTokenExpiresAt +passwordResetTokenHash +passwordResetExpiresAt +coupleId',
       )
       .lean()
       .exec();
@@ -171,7 +257,7 @@ export class MongoUsersRepository implements UsersRepository {
     const value = await this.model
       .findOne({ passwordResetTokenHash: tokenHash })
       .select(
-        '+passwordHash +refreshTokenHash +refreshTokenExpiresAt +passwordResetTokenHash +passwordResetExpiresAt +coupleId',
+        '+firebaseUid +passwordHash +refreshTokenHash +refreshTokenExpiresAt +passwordResetTokenHash +passwordResetExpiresAt +coupleId',
       )
       .lean()
       .exec();
@@ -200,7 +286,7 @@ export class MongoUsersRepository implements UsersRepository {
     const value = await this.model
       .findByIdAndUpdate(id, update, { new: true })
       .select(
-        '+passwordHash +refreshTokenHash +refreshTokenExpiresAt +passwordResetTokenHash +passwordResetExpiresAt +coupleId',
+        '+firebaseUid +passwordHash +refreshTokenHash +refreshTokenExpiresAt +passwordResetTokenHash +passwordResetExpiresAt +coupleId',
       )
       .lean()
       .exec();

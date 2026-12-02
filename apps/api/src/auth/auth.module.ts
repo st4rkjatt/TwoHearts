@@ -5,6 +5,7 @@ import { UsersModule } from '../users/users.module';
 import { JwtAccessGuard } from './auth.guard';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { FirebaseGoogleIdentity } from './firebase-google-identity';
 import { AuthRateLimiter } from './auth-rate-limiter';
 import { NoopRecoveryNotifier } from './recovery-notifier';
 
@@ -16,7 +17,13 @@ import { NoopRecoveryNotifier } from './recovery-notifier';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, AuthRateLimiter, NoopRecoveryNotifier, JwtAccessGuard],
+  providers: [
+    AuthService,
+    FirebaseGoogleIdentity,
+    AuthRateLimiter,
+    NoopRecoveryNotifier,
+    JwtAccessGuard,
+  ],
   exports: [AuthService, JwtAccessGuard, JwtModule],
 })
 export class AuthModule {}

@@ -7,9 +7,12 @@ import {
   IsDateString,
   IsEmail,
   IsIn,
+  IsInt,
   IsOptional,
   IsString,
+  Max,
   MaxLength,
+  Min,
   MinLength,
 } from 'class-validator';
 
@@ -23,6 +26,10 @@ class WardrobeDto {
 }
 
 export class UpdateProfileDto extends WardrobeDto {
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsIn(['Male', 'Female'])
+  sex?: 'Male' | 'Female';
+
   // Not IsOptional: an explicit null must be rejected, or it would clear the room.
   @ValidateIf((_object, value) => value !== undefined)
   @IsIn(livingRoomIds)
@@ -41,14 +48,19 @@ export class UpdateProfileDto extends WardrobeDto {
 
   @IsOptional()
   @IsString()
-  @MinLength(1)
   @MaxLength(80)
   @Transform(trim)
   city?: string;
 
   @IsOptional()
-  @IsDateString()
-  dateOfBirth?: string;
+  @IsDateString({ strict: true })
+  dateOfBirth?: string | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(5)
+  @Max(80)
+  age?: number | null;
 
   @IsOptional()
   @IsDateString()
@@ -86,17 +98,19 @@ export class SignupDto extends WardrobeDto {
   @MaxLength(128)
   password!: string;
 
+  @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(80)
   @Transform(trim)
-  displayName!: string;
+  displayName?: string;
 
+  @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(80)
   @Transform(trim)
-  city!: string;
+  city?: string;
 }
 
 export class LoginDto {

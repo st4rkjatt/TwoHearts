@@ -9,8 +9,11 @@ export const COOLDOWN_MS = 60_000;
  * (T5.5, approved preview visit-enter.mp4). Both phones play it; the app has the same number.
  */
 export const ENTER_MS = 7000;
-/** The way back. */
-export const LEAVE_MS = 6000;
+/**
+ * After "End moment": goodbye, the guest walks out, the host sits down, and the guest comes home
+ * and sits (T5.6, approved previews visit-leave.mp4). Nobody can knock meanwhile.
+ */
+export const LEAVE_MS = 13_000;
 /** How long a phone may still be told how a knock ended. Later it is simply over. */
 export const ENDED_MOMENT_MS = 10_000;
 

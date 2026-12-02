@@ -5,6 +5,7 @@ import { InMemoryUsersRepository } from '../users/users.repository';
 import { UsersService } from '../users/users.service';
 import { AuthService } from './auth.service';
 import { AuthRateLimiter } from './auth-rate-limiter';
+import type { FirebaseGoogleIdentity } from './firebase-google-identity';
 
 describe('AuthService', () => {
   const buildService = () => {
@@ -15,13 +16,23 @@ describe('AuthService', () => {
     const notifier = {
       deliver: async (_email: string, token: string) => void deliveredTokens.push(token),
     };
+    const googleIdentity = {
+      verify: jest.fn(async (_token: string): ReturnType<FirebaseGoogleIdentity['verify']> => ({
+        uid: 'firebase-google-uid',
+        email: 'rahul@example.test',
+        name: 'Rahul from Google',
+        photoUrl: 'https://lh3.googleusercontent.com/test-initial-avatar',
+      })),
+    };
     return {
+      googleIdentity,
       service: new AuthService(
         usersService,
         jwtService,
         repository,
         notifier,
         new AuthRateLimiter(),
+        googleIdentity,
       ),
       repository,
       deliveredTokens,
@@ -47,6 +58,88 @@ describe('AuthService', () => {
     await expect(service.login({ email: rahul.email, password: 'wrong-password' })).rejects.toThrow(
       'Invalid email or password',
     );
+  });
+
+  it('creates a Google user before profile setup and signs the same Firebase UID back in', async () => {
+    const { service, repository, googleIdentity } = buildService();
+    const signup = await service.googleLogin('firebase-test-token', undefined);
+    expect(signup.user).toMatchObject({
+      email: rahul.email,
+      displayName: 'Rahul from Google',
+      city: '',
+    });
+    expect(signup.user).not.toHaveProperty('firebaseUid');
+    expect(signup.user).not.toHaveProperty('avatarLook');
+    expect((await repository.findById(signup.user.id))?.passwordHash).toBeUndefined();
+    googleIdentity.verify.mockResolvedValueOnce({
+      uid: 'firebase-google-uid',
+      email: 'renamed@example.test',
+      name: 'Renamed',
+    });
+    const returning = await service.googleLogin('firebase-test-token', undefined);
+    expect(returning.user).toEqual(
+      expect.objectContaining({ id: signup.user.id, displayName: 'Rahul from Google' }),
+    );
+  });
+
+  it('copies the verified Google photo to new, returning and linked profiles', async () => {
+    const { service, repository, googleIdentity } = buildService();
+    const signup = await service.googleLogin('test-token');
+    expect(signup.user.profilePhotoUrl).toBe(
+      'https://lh3.googleusercontent.com/test-initial-avatar',
+    );
+    const photoUrl = 'https://lh3.googleusercontent.com/test-updated-avatar';
+    googleIdentity.verify.mockResolvedValueOnce({
+      uid: 'firebase-google-uid',
+      email: rahul.email,
+      photoUrl,
+    });
+    const returning = await service.googleLogin('test-token');
+    expect(returning.user.profilePhotoUrl).toBe(photoUrl);
+    expect((await repository.findById(signup.user.id))?.profilePhotoUrl).toBe(photoUrl);
+    googleIdentity.verify.mockResolvedValueOnce({ uid: 'firebase-google-uid', email: rahul.email });
+    expect((await service.googleLogin('test-token')).user.profilePhotoUrl).toBeUndefined();
+
+    const another = buildService();
+    const existing = await another.service.signup(rahul);
+    const linked = await another.service.googleLogin('test-token', rahul.password);
+    expect(linked.user).toMatchObject({
+      id: existing.user.id,
+      profilePhotoUrl: 'https://lh3.googleusercontent.com/test-initial-avatar',
+    });
+  });
+
+  it('links a matching email account only after password verification', async () => {
+    const { service, googleIdentity } = buildService();
+    const original = await service.signup(rahul);
+    await expect(service.googleLogin('firebase-test-token', undefined)).rejects.toThrow(
+      'Enter your TwoHearts password to connect Google.',
+    );
+    await expect(service.googleLogin('firebase-test-token', 'wrong')).rejects.toThrow(
+      'Incorrect TwoHearts password.',
+    );
+    const linked = await service.googleLogin('firebase-test-token', rahul.password);
+    expect(linked.user.id).toBe(original.user.id);
+    expect((await service.googleLogin('firebase-test-token', undefined)).user.id).toBe(
+      original.user.id,
+    );
+    googleIdentity.verify.mockResolvedValueOnce({
+      uid: 'different-uid',
+      email: rahul.email,
+      name: 'Rahul',
+    });
+    await expect(service.googleLogin('different-token', rahul.password)).rejects.toThrow(
+      'This Google account could not be connected.',
+    );
+  });
+
+  it('resolves concurrent signups for the same Firebase UID to a single TwoHearts account', async () => {
+    const { service } = buildService();
+    const [one, two] = await Promise.all([
+      service.googleLogin('first-token', undefined),
+      service.googleLogin('second-token', undefined),
+    ]);
+    expect(one.user.id).toBe(two.user.id);
   });
 
   it('rotates refresh tokens and rejects the previous token', async () => {

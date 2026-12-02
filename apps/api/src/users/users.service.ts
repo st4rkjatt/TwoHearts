@@ -4,6 +4,7 @@ import { ConflictException, Inject, Injectable, NotFoundException } from '@nestj
 
 import {
   CreateStoredUser,
+  isDuplicateUser,
   StoredUser,
   USERS_REPOSITORY,
   UpdateStoredUser,
@@ -15,7 +16,9 @@ export interface PublicUser {
   email: string;
   displayName: string;
   city: string;
+  sex?: StoredUser['sex'];
   dateOfBirth?: string;
+  age?: number;
   relationshipStartDate?: string;
   mood?: string;
   shareMood: boolean;
@@ -23,9 +26,22 @@ export interface PublicUser {
   avatarLook?: AvatarLook;
   livingRoomId?: LivingRoomId;
   profilePhotoId?: string;
+  profilePhotoUrl?: string;
   coupleId?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+function ageFromBirthDate(dateOfBirth?: string): number | undefined {
+  if (!dateOfBirth) return undefined;
+  const date = dateOfBirth.slice(0, 10);
+  const birth = new Date(date + 'T00:00:00Z');
+  if (!Number.isFinite(birth.getTime()) || birth.toISOString().slice(0, 10) !== date)
+    return undefined;
+  const today = new Date().toISOString();
+  const years = Number(today.slice(0, 4)) - birth.getUTCFullYear();
+  const age = years - Number(today.slice(5, 10) < date.slice(5));
+  return age >= 5 && age <= 80 ? age : undefined;
 }
 
 @Injectable()
@@ -41,7 +57,13 @@ export class UsersService {
     if (await this.repository.findByEmail(email)) {
       throw new ConflictException('An account with this email already exists');
     }
-    return this.repository.create({ ...input, email });
+    try {
+      return await this.repository.create({ ...input, email });
+    } catch (error) {
+      if (isDuplicateUser(error))
+        throw new ConflictException('An account with this email already exists');
+      throw error;
+    }
   }
 
   async findByEmail(email: string): Promise<StoredUser | undefined> {
@@ -61,19 +83,23 @@ export class UsersService {
   }
 
   toPublicUser(user: StoredUser): PublicUser {
+    const age = user.age === undefined ? ageFromBirthDate(user.dateOfBirth) : user.age;
     return {
       id: user.id,
       email: user.email,
       displayName: user.displayName,
       city: user.city,
+      ...(user.sex ? { sex: user.sex } : {}),
       ...(user.avatarLook ? { avatarLook: user.avatarLook } : {}),
       ...(user.livingRoomId ? { livingRoomId: user.livingRoomId } : {}),
       ...(user.dateOfBirth ? { dateOfBirth: user.dateOfBirth } : {}),
+      ...(typeof age === 'number' ? { age } : {}),
       ...(user.relationshipStartDate ? { relationshipStartDate: user.relationshipStartDate } : {}),
       ...(user.mood ? { mood: user.mood } : {}),
       shareMood: user.shareMood === true,
       shareLastSeen: user.shareLastSeen !== false,
       ...(user.profilePhotoId ? { profilePhotoId: user.profilePhotoId } : {}),
+      ...(user.profilePhotoUrl ? { profilePhotoUrl: user.profilePhotoUrl } : {}),
       createdAt: user.createdAt.toISOString(),
       updatedAt: user.updatedAt.toISOString(),
     };

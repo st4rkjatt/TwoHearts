@@ -18,6 +18,7 @@ process.env.ALLOWED_ORIGINS = '*';
 const PUBLIC_ROUTES = new Set([
   'post /auth/signup',
   'post /auth/login',
+  'post /auth/google',
   'post /auth/refresh',
   'post /auth/forgot-password',
   'post /auth/reset-password',

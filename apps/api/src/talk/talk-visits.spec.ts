@@ -114,6 +114,10 @@ describe('how long a visit takes', () => {
   it('is as long as walking in on both phones, and as the app counts it', () => {
     expect(ENTER_MS).toBe(7000);
   });
+
+  it('lets the guest walk out and get home before anyone can knock again', () => {
+    expect(LEAVE_MS).toBe(13_000);
+  });
 });
 
 describe('knocking', () => {

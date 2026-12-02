@@ -55,17 +55,27 @@ export class UsersController {
     @CurrentUser() currentUser: AuthenticatedRequestUser,
     @Body() input: UpdateProfileDto,
   ) {
-    if (input.avatarLook) {
-      const current = await this.usersService.findById(currentUser.id);
-      if (
-        current.avatarLook &&
-        characterGroup(current.avatarLook) !== characterGroup(input.avatarLook)
-      ) {
-        throw new BadRequestException('Choose a character from your account group.');
-      }
+    if (input.dateOfBirth && new Date(input.dateOfBirth) > new Date()) {
+      throw new BadRequestException('Date of birth must be today or earlier.');
     }
     // A transformed DTO can own undefined fields. Only patch the supplied values.
-    const changes = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
+    const changes = Object.fromEntries(
+      Object.entries(input).filter(([, value]) => value !== undefined),
+    );
+    if (input.dateOfBirth === null) changes.dateOfBirth = undefined;
+    // Older clients can still update age by editing the date of birth.
+    if (input.dateOfBirth !== undefined && input.age === undefined) changes.age = undefined;
+    if (input.avatarLook || input.sex) {
+      const current = await this.usersService.findById(currentUser.id);
+      const previousGroup = current.avatarLook ? characterGroup(current.avatarLook) : undefined;
+      const group = input.sex ?? current.sex ?? previousGroup;
+      if (input.avatarLook && group && group !== characterGroup(input.avatarLook)) {
+        throw new BadRequestException('Choose a character from your account group.');
+      }
+      if (input.sex && previousGroup && input.sex !== previousGroup && !input.avatarLook) {
+        changes.avatarLook = undefined;
+      }
+    }
     const user = await this.usersService.updateById(currentUser.id, changes);
     return { success: true, data: { user: this.usersService.toPublicUser(user) } };
   }
