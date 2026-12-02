@@ -4,8 +4,12 @@ import { parseTalkAction, TalkActionInput } from './talk-actions';
 export const KNOCK_MS = 30_000;
 /** How long someone who was told "not now" lets it be. */
 export const COOLDOWN_MS = 60_000;
-/** From the opening door until they stand together, and the way back. Both phones play it. */
-export const ENTER_MS = 6000;
+/**
+ * From "Come in" until they stand together: the door opens, the guest walks in, the host gets up
+ * (T5.5, approved preview visit-enter.mp4). Both phones play it; the app has the same number.
+ */
+export const ENTER_MS = 7000;
+/** The way back. */
 export const LEAVE_MS = 6000;
 /** How long a phone may still be told how a knock ended. Later it is simply over. */
 export const ENDED_MOMENT_MS = 10_000;

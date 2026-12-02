@@ -110,6 +110,12 @@ async function inside() {
 beforeEach(() => jest.useFakeTimers({ now: START }));
 afterEach(() => jest.useRealTimers());
 
+describe('how long a visit takes', () => {
+  it('is as long as walking in on both phones, and as the app counts it', () => {
+    expect(ENTER_MS).toBe(7000);
+  });
+});
+
 describe('knocking', () => {
   it('tells the two of them, and says how long it waits', async () => {
     const t = await build();
