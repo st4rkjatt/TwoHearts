@@ -35,6 +35,7 @@ import {
   respond,
   RespondInput,
   toPublicKnockAgain,
+  leftByItself,
   toPublicVisit,
   VisitInput,
   VisitRefusal,
@@ -98,7 +99,7 @@ function toPublicState(session: StoredTalkSession, now: Date): PublicTalkState {
     feelings,
     flowers: toPublicFlowers(session.flowers),
     pickedUp: toPublicPickUps(session.pickedUp, now),
-    visit: toPublicVisit(session.visit, now),
+    visit: toPublicVisit(session.visit, now, session.awaySince),
     knockAgainAt: toPublicKnockAgain(session.knockAgainAt, now),
   };
 }
@@ -233,7 +234,7 @@ export class TalkService implements OnModuleInit {
     }
     // A knock that comes again may have been answered, or let go, long ago.
     const session = await this.sessions.ensure(coupleId);
-    const visit = toPublicVisit(session.visit, new Date());
+    const visit = toPublicVisit(session.visit, new Date(), session.awaySince);
     if (visit?.id !== visitId || visit.state !== 'knocking' || visit.host !== recipientId) {
       return undefined;
     }
@@ -263,6 +264,41 @@ export class TalkService implements OnModuleInit {
   async knockIsSeen(userId: string, visitId: string): Promise<{ unreadCount: number } | undefined> {
     if (!this.notifications) return undefined;
     return { unreadCount: await this.notifications.markKnockNotificationRead(userId, visitId) };
+  }
+
+  /**
+   * Someone left Talk (`inTalk` false, since `at`) or came back (T5.8). Written only while a knock
+   * or visit goes on, or to clear an old mark; a visit then ends by itself AWAY_MS later.
+   * Returns the new state for both of them, or nothing when nothing changed.
+   */
+  async noteWhereabouts(
+    userId: string,
+    inTalk: boolean,
+    at: Date,
+  ): Promise<{ members: string[]; state: PublicTalkState } | undefined> {
+    const couple = await this.connectedCouple(userId);
+    if (!couple) return undefined;
+    const session = await this.sessions.ensure(couple.id);
+    if (!inTalk) {
+      const visit = toPublicVisit(session.visit, at, session.awaySince);
+      if (!visit || !['knocking', 'entering', 'together'].includes(visit.state)) return undefined;
+    }
+    const ended = session.visit && leftByItself(session.visit, session.awaySince);
+    if (inTalk && session.visit && ended && ended <= new Date()) {
+      // It ended while they were away; that stays so once the mark is gone.
+      const { id } = session.visit;
+      await this.sessions.changeVisit({
+        coupleId: couple.id,
+        clientActionId: `ended-by-itself-${id}`.slice(0, 64),
+        step: ({ knockAgainAt, visit }) =>
+          visit?.id === id && !visit.leftAt
+            ? { to: { visit: { ...visit, leftAt: ended }, knockAgainAt } }
+            : { done: true },
+      });
+    }
+    const changed = await this.sessions.noteAway(couple.id, userId, inTalk ? null : at);
+    if (!changed) return undefined;
+    return { members: [userId, couple.partner.id], state: toPublicState(changed, new Date()) };
   }
 
   /** Nothing is left to read about a rose that has been picked up. */

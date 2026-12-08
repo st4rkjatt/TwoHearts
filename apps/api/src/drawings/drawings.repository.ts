@@ -70,7 +70,7 @@ export interface DrawingsRepository {
     clientDrawingId: string,
   ): Promise<StoredDrawing | undefined>;
   create(input: CreateDrawing): Promise<StoredDrawing>;
-  list(coupleId: string, limit: number): Promise<StoredDrawing[]>;
+  list(coupleId: string, limit: number, senderUserId?: string): Promise<StoredDrawing[]>;
   findById(id: string): Promise<StoredDrawing | undefined>;
   markDelivered(
     id: string,
@@ -155,9 +155,9 @@ export class InMemoryDrawingsRepository implements DrawingsRepository {
     this.drawings.set(drawing.id, drawing);
     return drawing;
   }
-  async list(coupleId: string, limit: number) {
+  async list(coupleId: string, limit: number, senderUserId?: string) {
     return [...this.drawings.values()]
-      .filter((drawing) => drawing.coupleId === coupleId)
+      .filter((drawing) => drawing.coupleId === coupleId && (!senderUserId || drawing.senderUserId === senderUserId))
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .slice(0, limit);
   }
@@ -242,9 +242,9 @@ export class MongoDrawingsRepository implements DrawingsRepository {
   async create(input: CreateDrawing) {
     return toStored(await this.model.create(input));
   }
-  async list(coupleId: string, limit: number) {
+  async list(coupleId: string, limit: number, senderUserId?: string) {
     const values = await this.model
-      .find({ coupleId })
+      .find({ coupleId, ...(senderUserId ? { senderUserId } : {}) })
       .sort({ createdAt: -1, _id: -1 })
       .limit(limit)
       .lean()

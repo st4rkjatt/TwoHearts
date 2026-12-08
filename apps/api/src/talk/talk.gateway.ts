@@ -57,6 +57,13 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   afterInit(server: Server): void {
     this.server = server;
     this.presence.attach(server);
+    // Out of Talk too long, a visit ends by itself (T5.8); both phones hear when that will be.
+    this.presence.watch(async (userId, inTalk, at) => {
+      const changed = await this.talk.noteWhereabouts(userId, inTalk, at);
+      for (const member of changed?.members ?? []) {
+        this.server?.to(userRoom(member)).emit('talk:state', changed?.state);
+      }
+    });
   }
 
   async handleConnection(client: TalkSocket): Promise<void> {

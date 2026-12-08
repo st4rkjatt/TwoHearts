@@ -20,11 +20,14 @@ export interface TalkPresence {
 export const OFFLINE_GRACE_MS = 5000;
 
 type Leaving = { timer: ReturnType<typeof setTimeout>; at: Date };
+/** Told each time it is settled whether someone is in Talk; `at` is when they left it. */
+export type WhereaboutsWatcher = (userId: string, inTalk: boolean, at: Date) => Promise<void>;
 
 @Injectable()
 export class TalkPresenceService implements BeforeApplicationShutdown {
   private server?: Server;
   private readonly leaving = new Map<string, Leaving>();
+  private watcher?: WhereaboutsWatcher;
 
   constructor(
     private readonly couplesService: CouplesService,
@@ -33,6 +36,11 @@ export class TalkPresenceService implements BeforeApplicationShutdown {
 
   attach(server: Server): void {
     this.server = server;
+  }
+
+  /** A visit needs to know who is out of Talk (T5.8). */
+  watch(watcher: WhereaboutsWatcher): void {
+    this.watcher = watcher;
   }
 
   /** Read from the live sockets each time, so it can never disagree with who is connected. */
@@ -53,8 +61,8 @@ export class TalkPresenceService implements BeforeApplicationShutdown {
     };
   }
 
-  /** Tells only the partner, on their own sockets. */
-  async announce(userId: string): Promise<void> {
+  /** Tells only the partner, on their own sockets. `at`: when they left, if they did. */
+  async announce(userId: string, at: Date = new Date()): Promise<void> {
     const couple = await this.couplesService.getMyCouple({ id: userId, email: '' });
     if (couple?.status !== 'connected' || !couple.partner) return;
     const presence = await this.presenceOf(userId, couple.id);
@@ -63,6 +71,8 @@ export class TalkPresenceService implements BeforeApplicationShutdown {
       ...presence,
       serverNow: new Date().toISOString(),
     });
+    // Presence is told either way; a visit that cannot be updated ends later, by time.
+    await this.watcher?.(userId, presence.state === 'in_talk', at).catch(() => undefined);
   }
 
   async connected(userId: string): Promise<void> {
@@ -88,7 +98,7 @@ export class TalkPresenceService implements BeforeApplicationShutdown {
     const sockets = this.server ? await this.server.in(userRoom(userId)).fetchSockets() : [];
     if (sockets.length === 0) await this.usersService.updateById(userId, { lastSeenAt: left.at });
     if (this.leaving.get(userId) === left) this.leaving.delete(userId);
-    await this.announce(userId);
+    await this.announce(userId, left.at);
   }
 
   async beforeApplicationShutdown(): Promise<void> {

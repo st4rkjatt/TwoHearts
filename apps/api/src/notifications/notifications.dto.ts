@@ -35,6 +35,8 @@ export class RegisterNotificationDeviceDto {
   @IsBoolean()
   notificationOptIn!: boolean;
 
+  @IsOptional() @IsBoolean() wallpaperOptIn?: boolean;
+
   @IsBoolean()
   notificationsEnabled!: boolean;
 

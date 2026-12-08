@@ -28,6 +28,11 @@ export class DrawingsController {
     return { success: true, data: { drawings: await this.drawings.list(user, query.limit) } };
   }
 
+  @Get('wallpaper/latest')
+  async latestWallpaper(@CurrentUser() user: AuthenticatedRequestUser) {
+    return { success: true, data: await this.drawings.latestForWallpaper(user) };
+  }
+
   @Get('analytics')
   async analytics(@CurrentUser() user: AuthenticatedRequestUser) {
     return { success: true, data: { analytics: await this.drawings.getAnalytics(user) } };

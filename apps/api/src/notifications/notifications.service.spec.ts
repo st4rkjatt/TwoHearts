@@ -6,6 +6,8 @@ import { InMemoryAppNotificationsRepository } from './app-notification.repositor
 import { InMemoryNotificationDeviceRepository } from './notification-device.repository';
 import { NotificationsService } from './notifications.service';
 
+import { encodeWallpaperInk } from './wallpaper-ink';
+
 describe('NotificationsService', () => {
   it('registers opted-in devices idempotently and transfers a refreshed installation safely', async () => {
     const repository = new InMemoryNotificationDeviceRepository();
@@ -67,6 +69,26 @@ describe('NotificationsService', () => {
     expect(parsed.length).toBeLessThanOrEqual(10);
     expect(parsed[0]?.points[0]).toEqual({ x: 0, y: 0 });
     expect(parsed[0]?.points.at(-1)).toEqual({ x: 1, y: 0 });
+  });
+
+  it('fits every stroke in a single wallpaper push including dots, eraser and endpoints', () => {
+    const strokes = Array.from({ length: 100 }, (_, i) => ({
+      color: '#cb327a', width: 5, eraser: i === 99,
+      points: i === 0 ? [{ x: .5, y: .5 }] : Array.from({ length: 100 }, (_, n) => ({ x: n / 99, y: 1 - n / 99 })),
+    }));
+    const wire = encodeWallpaperInk(strokes);
+    expect(wire.length).toBeLessThanOrEqual(2880);
+    const buf = Buffer.from(wire, 'base64');
+    let pos = 0;
+    for (let i = 0; i < 100; i++) {
+      expect(buf.readUIntBE(pos, 3)).toBe(i === 99 ? 0xffffff : 0xcb327a);
+      const count = buf.readUInt16BE(pos + 4);
+      pos += 6;
+      expect([...buf.subarray(pos, pos + 2)]).toEqual(i ? [0, 255] : [128, 128]);
+      pos += count * 2;
+      expect([...buf.subarray(pos - 2, pos)]).toEqual(i ? [255, 0] : [128, 128]);
+    }
+    expect(pos).toBe(buf.length);
   });
 
   it('creates deduped inbox notifications with snippets, enforces ownership, and tracks unread counts', async () => {

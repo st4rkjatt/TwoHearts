@@ -47,6 +47,18 @@ describe('DrawingsService', () => {
     return { service, a, b, c, d, auth, input };
   };
 
+  it('returns the latest partner sketch for the lock screen, even after many outgoing drawings', async () => {
+    const { service, a, b, c, auth, input } = await setup();
+    const fromA = await service.create(auth(a), input);
+    for (let i = 0; i < 52; i++) {
+      await service.create(auth(b), { ...input, clientDrawingId: `another-drawing-${i}` });
+    }
+    expect((await service.latestForWallpaper(auth(b))).drawing?.id).toBe(fromA.drawing.id);
+    expect((await service.latestForWallpaper(auth(c))).drawing).toBeNull();
+    await service.remove(auth(a), fromA.drawing.id);
+    expect((await service.latestForWallpaper(auth(b))).drawing).toBeNull();
+  });
+
   it('stores a private vector drawing idempotently and records delivery, opening, and dismissal separately', async () => {
     const { service, a, b, auth, input } = await setup();
     const sent = await service.create(auth(a), input);

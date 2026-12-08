@@ -15,6 +15,7 @@ export type StoredNotificationDevice = {
   installationId: string;
   overlayOptIn: boolean;
   notificationOptIn: boolean;
+  wallpaperOptIn?: boolean;
   notificationsEnabled: boolean;
   overlayActionSecretHash?: string;
 };
@@ -51,6 +52,7 @@ function toStored(
     installationId: String(raw.installationId),
     overlayOptIn: raw.overlayOptIn === true,
     notificationOptIn: raw.notificationOptIn === true,
+    wallpaperOptIn: raw.wallpaperOptIn === true,
     notificationsEnabled: raw.notificationsEnabled === true,
     ...(typeof raw.overlayActionSecretHash === 'string' && raw.overlayActionSecretHash
       ? { overlayActionSecretHash: raw.overlayActionSecretHash }
@@ -156,7 +158,7 @@ export class MongoNotificationDeviceRepository implements NotificationDeviceRepo
 
   async listForUser(userId: string) {
     const values = await this.model
-      .find({ userId, $or: [{ overlayOptIn: true }, { notificationOptIn: true }] })
+      .find({ userId, $or: [{ overlayOptIn: true }, { notificationOptIn: true }, { wallpaperOptIn: true }] })
       .select('+token +tokenHash')
       .lean()
       .exec();
