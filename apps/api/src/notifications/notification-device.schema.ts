@@ -11,6 +11,7 @@ export class NotificationDevice {
   @Prop({ required: true, unique: true }) installationId!: string;
   @Prop({ required: true, default: false }) overlayOptIn!: boolean;
   @Prop({ required: true, default: false }) notificationOptIn!: boolean;
+  @Prop({ default: false }) wallpaperOptIn?: boolean;
   @Prop({ required: true, default: false }) notificationsEnabled!: boolean;
   @Prop({ type: String, select: false }) overlayActionSecretHash?: string;
 }

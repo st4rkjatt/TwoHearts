@@ -75,6 +75,15 @@ export interface TalkSessionsRepository {
   pickUpFlower(pickUp: FlowerPickUp): Promise<ActionOutcome | undefined>;
   /** One step of a visit, as one step in the database. */
   changeVisit(change: VisitChange): Promise<ActionOutcome | undefined>;
+  /**
+   * Someone left Talk (`at`) or came back (null). Counts the version up only when it changes
+   * something: who is already marked away keeps the first moment. Undefined if nothing changed.
+   */
+  noteAway(
+    coupleId: string,
+    userId: string,
+    at: Date | null,
+  ): Promise<StoredTalkSession | undefined>;
   remove(coupleId: string): Promise<void>;
 }
 
@@ -86,6 +95,7 @@ function toStored(value: {
   pickedUp?: Record<string, PickedUpFlower>;
   visit?: TalkVisit;
   knockAgainAt?: Record<string, Date>;
+  awaySince?: Record<string, Date>;
 }): StoredTalkSession {
   return {
     coupleId: value.coupleId,
@@ -95,6 +105,7 @@ function toStored(value: {
     pickedUp: { ...(value.pickedUp ?? {}) },
     ...(value.visit ? { visit: value.visit } : {}),
     knockAgainAt: { ...(value.knockAgainAt ?? {}) },
+    awaySince: { ...(value.awaySince ?? {}) },
   };
 }
 
@@ -168,6 +179,18 @@ export class InMemoryTalkSessionsRepository implements TalkSessionsRepository {
       this.count(session, clientActionId);
     }
     return { session: toStored(session), done: true };
+  }
+
+  async noteAway(coupleId: string, userId: string, at: Date | null) {
+    const session = this.sessions.get(coupleId);
+    if (!session) return undefined;
+    const away = { ...(session.awaySince ?? {}) };
+    if (at ? away[userId] : !away[userId]) return undefined;
+    if (at) away[userId] = at;
+    else delete away[userId];
+    session.awaySince = away;
+    session.version += 1;
+    return toStored(session);
   }
 
   private count(session: StoredTalkSession & { recentActions: string[] }, action: string): void {
@@ -305,6 +328,23 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
       if (changed) return { session: toStored(changed), done: true };
     }
     throw new Error('The session keeps changing');
+  }
+
+  async noteAway(coupleId: string, userId: string, at: Date | null) {
+    assertFieldName(userId);
+    const field = `awaySince.${userId}`;
+    const changed = await this.model
+      .findOneAndUpdate(
+        // Only a real change: the first moment away stays, and a return needs someone away.
+        { coupleId, [field]: { $exists: !at } },
+        at
+          ? { $set: { [field]: at }, $inc: { version: 1 } }
+          : { $unset: { [field]: 1 }, $inc: { version: 1 } },
+        { new: true },
+      )
+      .lean()
+      .exec();
+    return changed ? toStored(changed) : undefined;
   }
 
   async remove(coupleId: string): Promise<void> {

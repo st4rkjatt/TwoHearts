@@ -16,6 +16,8 @@ export const ENTER_MS = 7000;
 export const LEAVE_MS = 13_000;
 /** How long a phone may still be told how a knock ended. Later it is simply over. */
 export const ENDED_MOMENT_MS = 10_000;
+/** Out of Talk this long (app closed, in the background, no connection), a visit ends (T5.8). */
+export const AWAY_MS = 60_000;
 
 /**
  * The couple's last visit. Only what people did is stored; what time alone changes (a knock that
@@ -36,6 +38,24 @@ export interface Visiting {
   visit?: TalkVisit;
   /** By guest: not before then. */
   knockAgainAt: Record<string, Date>;
+  /** Who is out of Talk while a knock or visit goes on, and since when. */
+  awaySince?: Record<string, Date>;
+}
+
+/**
+ * When a visit ends by itself because someone has been out of Talk too long: AWAY_MS after the
+ * first of the two left, but never counting from before "Come in".
+ */
+export function leftByItself(
+  visit: TalkVisit,
+  awaySince: Record<string, Date> = {},
+): Date | undefined {
+  if (!visit.acceptedAt || visit.leftAt || visit.ended) return undefined;
+  const accepted = visit.acceptedAt.getTime();
+  const away = [awaySince[visit.guest], awaySince[visit.host]]
+    .filter((at): at is Date => at instanceof Date)
+    .map((at) => Math.max(at.getTime(), accepted));
+  return away.length ? new Date(Math.min(...away) + AWAY_MS) : undefined;
 }
 
 export type VisitRefusal = 'VISIT_BUSY' | 'VISIT_TOO_SOON' | 'VISIT_EXPIRED' | 'VISIT_GONE';
@@ -64,24 +84,35 @@ const after = (date: Date, ms: number) => new Date(date.getTime() + ms);
 function stateOf(
   visit: TalkVisit,
   now: Date,
+  awaySince?: Record<string, Date>,
 ): { state: VisitState | 'over'; since: Date; until?: Date } {
-  const { acceptedAt, ended, knockedAt, leftAt } = visit;
+  const { acceptedAt, ended, knockedAt } = visit;
+  const gone = leftByItself(visit, awaySince);
+  const leftAt = visit.leftAt ?? (gone && gone <= now ? gone : undefined);
   const passing = (state: VisitState, since: Date, ms: number, then: VisitState | 'over') => {
     const until = after(since, ms);
     return now < until ? { state, since, until } : { state: then, since: until };
   };
   if (ended) return passing(ended.how, ended.at, ENDED_MOMENT_MS, 'over');
   if (leftAt) return passing('leaving', leftAt, LEAVE_MS, 'over');
-  if (acceptedAt) return passing('entering', acceptedAt, ENTER_MS, 'together');
+  if (acceptedAt) {
+    const entered = passing('entering', acceptedAt, ENTER_MS, 'together');
+    // Together until they go, or until someone has been away too long.
+    return entered.state === 'together' && gone ? { ...entered, until: gone } : entered;
+  }
   const knock = passing('knocking', knockedAt, KNOCK_MS, 'expired');
   return knock.state === 'expired'
     ? passing('expired', knock.since, ENDED_MOMENT_MS, 'over')
     : knock;
 }
 
-export function toPublicVisit(visit: TalkVisit | undefined, now: Date): PublicTalkVisit | null {
+export function toPublicVisit(
+  visit: TalkVisit | undefined,
+  now: Date,
+  awaySince?: Record<string, Date>,
+): PublicTalkVisit | null {
   if (!visit) return null;
-  const { since, state, until } = stateOf(visit, now);
+  const { since, state, until } = stateOf(visit, now, awaySince);
   if (state === 'over') return null;
   const { acceptedAt, guest, host, id, knockedAt } = visit;
   return {
@@ -109,11 +140,11 @@ export function toPublicKnockAgain(
 }
 
 export function knock(
-  { knockAgainAt, visit }: Visiting,
+  { awaySince, knockAgainAt, visit }: Visiting,
   { guest, host, id, now }: { id: string; guest: string; host: string; now: Date },
 ): VisitStep {
   if (visit?.id === id) return { done: true };
-  const state = visit ? stateOf(visit, now).state : 'over';
+  const state = visit ? stateOf(visit, now, awaySince).state : 'over';
   if (['knocking', 'entering', 'together', 'leaving'].includes(state)) {
     return { refused: 'VISIT_BUSY' };
   }
@@ -160,11 +191,13 @@ export function cancel(
 
 /** Either of the two ends it, at any moment, and nobody is asked. */
 export function leave(
-  { knockAgainAt, visit }: Visiting,
+  { awaySince, knockAgainAt, visit }: Visiting,
   { now, visitId }: Omit<Who, 'userId'>,
 ): VisitStep {
   if (visit?.id !== visitId) return { refused: 'VISIT_GONE' };
-  if (visit.leftAt) return { done: true };
+  // Ended already, by someone or by itself.
+  const gone = leftByItself(visit, awaySince);
+  if (visit.leftAt || (gone && gone <= now)) return { done: true };
   if (!visit.acceptedAt) return { refused: 'VISIT_GONE' };
   return { to: { visit: { ...visit, leftAt: now }, knockAgainAt } };
 }

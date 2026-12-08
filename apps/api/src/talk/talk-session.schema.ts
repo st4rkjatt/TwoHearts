@@ -37,6 +37,10 @@ export class TalkSession {
   @Prop({ type: Object, default: {} })
   knockAgainAt?: Record<string, Date>;
 
+  /** Who is out of Talk while a knock or visit goes on, and since when, by user id (T5.8). */
+  @Prop({ type: Object, default: {} })
+  awaySince?: Record<string, Date>;
+
   /** The latest actions, so one that is sent again counts once. */
   @Prop({ type: [String], default: [] })
   recentActions?: string[];

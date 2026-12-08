@@ -1,3 +1,4 @@
+import { encodeWallpaperInk } from './wallpaper-ink';
 import {
   ForbiddenException,
   forwardRef,
@@ -301,6 +302,36 @@ export class NotificationsService {
     return this.appNotifications.markReadByEntity(userId, 'interaction', flowerId, new Date());
   }
 
+  /** Someone knocked on a door in Talk while its owner was not there (T5.7). */
+  async notifyKnock(params: {
+    recipientUserId: string;
+    actorUserId: string;
+    coupleId: string;
+    visitId: string;
+  }) {
+    const actorName = await this.actorLabel(params.actorUserId);
+    const body = 'Open Talk to see if they are still at your door.';
+    const result = await this.appNotifications.createIdempotent({
+      userId: params.recipientUserId,
+      coupleId: params.coupleId,
+      actorUserId: params.actorUserId,
+      kind: 'interaction',
+      title: `${actorName} knocked while you were away`,
+      body,
+      // As for a rose: an app without Talk opens Home, a newer one opens Talk.
+      targetRoute: '/home',
+      targetParams: { interaction: 'knock' },
+      entityId: params.visitId,
+      dedupeKey: `knock:${params.visitId}`,
+    });
+    const unreadCount = await this.appNotifications.countUnread(params.recipientUserId);
+    return { ...result, unreadCount, actorName, body };
+  }
+
+  async markKnockNotificationRead(userId: string, visitId: string) {
+    return this.appNotifications.markReadByEntity(userId, 'interaction', visitId, new Date());
+  }
+
   async verifyOverlayActionDevice(installationId: string, secret: string): Promise<string | null> {
     const device = await this.devices.findByInstallationId(installationId);
     if (!device?.overlayActionSecretHash) return null;
@@ -313,11 +344,11 @@ export class NotificationsService {
   }
 
   async registerDevice(userId: string, input: RegisterNotificationDeviceDto) {
-    if (!input.overlayOptIn && !input.notificationOptIn) {
+    if (!input.overlayOptIn && !input.notificationOptIn && !input.wallpaperOptIn) {
       await this.devices.removeInstallation(userId, input.installationId);
       return { registered: false };
     }
-    await this.devices.register({ ...input, userId });
+    await this.devices.register({ ...input, userId, wallpaperOptIn: input.wallpaperOptIn === true });
     return { registered: true };
   }
 
@@ -332,7 +363,15 @@ export class NotificationsService {
       title: drawing.title.slice(0, 80),
       preview: this.compactPreview(drawing.strokes),
     };
-    return this.sendFcmDataPayload(recipientUserId, data);
+    return this.sendFcmDataPayload(recipientUserId, data, () => ({
+      kind: data.kind,
+      drawingId: drawing.id,
+      title: data.title,
+      recipientId: recipientUserId,
+      coupleId: drawing.coupleId,
+      createdAt: String(drawing.createdAt.getTime()),
+      ink: encodeWallpaperInk(drawing.strokes),
+    }));
   }
 
   async sendMoodCard(
@@ -362,9 +401,10 @@ export class NotificationsService {
   private async sendFcmDataPayload(
     recipientUserId: string,
     data: Record<string, string>,
+    makeWallpaperData?: () => Record<string, string>,
   ): Promise<boolean> {
     const devices = await this.devices.listForUser(recipientUserId);
-    const optedIn = devices.filter((device) => device.overlayOptIn || device.notificationOptIn);
+    const optedIn = devices.filter((device) => device.overlayOptIn || device.notificationOptIn || (makeWallpaperData && device.wallpaperOptIn));
     if (!optedIn.length) return false;
 
     const projectId = await this.projectId();
@@ -375,6 +415,7 @@ export class NotificationsService {
     }
 
     let accepted = false;
+    let wallpaperData: Record<string, string> | undefined;
     for (const device of optedIn) {
       let response: Response;
       try {
@@ -389,7 +430,9 @@ export class NotificationsService {
             body: JSON.stringify({
               message: {
                 token: device.token,
-                data,
+                data: device.wallpaperOptIn && makeWallpaperData
+                  ? (wallpaperData ??= makeWallpaperData())
+                  : data,
                 android: {
                   priority:
                     device.notificationOptIn && device.notificationsEnabled ? 'HIGH' : 'NORMAL',
