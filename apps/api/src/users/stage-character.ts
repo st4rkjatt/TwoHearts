@@ -4,7 +4,7 @@ import {
   STAGE_OUTFITS,
   type StageCharacterId,
 } from '../stage/stage-catalog.generated';
-import { avatarLooks, type AvatarLook } from './wardrobe';
+import { avatarLooks, characterGroup, type AvatarLook } from './wardrobe';
 
 /** The characters a profile can choose, from the shared stage catalog (unity repo). */
 export const stageCharacterIds = STAGE_CHARACTER_IDS;
@@ -28,15 +28,20 @@ export function stageCharacterGroup(characterId: StageCharacterId): 'Male' | 'Fe
 }
 
 /**
- * The wardrobe look an older app shows for a stage character ("rahul-varsity"), so phones that only know
- * avatarLook keep showing the same person. Characters an older app does not have return undefined.
+ * The wardrobe look for a stage character, for what still draws looks (older apps, Talk until it moves to the
+ * stage). Rahul and Priya keep their own look ("rahul-varsity"). The other characters keep the profile's
+ * current look from the same group, or stand in as that group's Rahul or Priya.
  */
 export function legacyLookFor(
   characterId: StageCharacterId,
   outfitId: string,
-): AvatarLook | undefined {
-  const look = `${characterId}-${outfitId}`;
-  return (avatarLooks as readonly string[]).includes(look) ? (look as AvatarLook) : undefined;
+  currentLook?: AvatarLook,
+): AvatarLook {
+  const own = `${characterId}-${outfitId}`;
+  if ((avatarLooks as readonly string[]).includes(own)) return own as AvatarLook;
+  const group = stageCharacterGroup(characterId);
+  if (currentLook && characterGroup(currentLook) === group) return currentLook;
+  return group === 'Female' ? 'priya-hoodie' : 'rahul-hoodie';
 }
 
 /** The stage character and outfit an older app means by a wardrobe look ("priya-camp" is priya in camp). */

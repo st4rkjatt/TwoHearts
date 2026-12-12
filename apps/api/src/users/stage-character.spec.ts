@@ -56,6 +56,16 @@ describe('stage character choice', () => {
     });
   });
 
+  it('gives a new profile a stand-in look from its group for what still draws looks', async () => {
+    const { update, me } = await build({ sex: 'Female' });
+    await update({ characterId: 'rain' });
+    expect(await me()).toMatchObject({
+      characterId: 'rain',
+      outfitId: 'default',
+      avatarLook: 'priya-hoodie',
+    });
+  });
+
   it('keeps the wardrobe look in step for Rahul and Priya', async () => {
     const { update, me } = await build({ sex: 'Male' });
     await update({ characterId: 'rahul', outfitId: 'camp' });

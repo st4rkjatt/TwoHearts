@@ -87,7 +87,7 @@ export class UsersController {
         changes.avatarLook = undefined;
       }
       // The stage character: its outfit must exist and it must belong to the profile's group.
-      // Rahul and Priya also keep the matching wardrobe look, so older apps show the same person.
+      // The wardrobe look follows (legacyLookFor) for what still draws looks.
       if (input.characterId || input.outfitId) {
         const characterId = input.characterId ?? current.characterId;
         if (!characterId) throw new BadRequestException('Choose a character first.');
@@ -104,8 +104,9 @@ export class UsersController {
         }
         changes.characterId = characterId;
         changes.outfitId = outfitId;
-        const legacyLook = legacyLookFor(characterId, outfitId);
-        if (legacyLook && !input.avatarLook) changes.avatarLook = legacyLook;
+        if (!input.avatarLook) {
+          changes.avatarLook = legacyLookFor(characterId, outfitId, current.avatarLook);
+        }
       } else if (input.avatarLook) {
         // An older app picked a wardrobe look: the stage shows that same person.
         Object.assign(changes, stageCharacterForLook(input.avatarLook));
