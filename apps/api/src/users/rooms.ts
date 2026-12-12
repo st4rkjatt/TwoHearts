@@ -1,4 +1,6 @@
-/** Every room a user can live in. The mobile catalog must know each of these ids. */
-export const livingRoomIds = ['sage_studio', 'twilight_loft', 'indigo', 'rose'] as const;
+import { STAGE_ROOM_IDS, type StageRoomId } from '../stage/stage-catalog.generated';
 
-export type LivingRoomId = (typeof livingRoomIds)[number];
+/** Every room a user can live in: the shared stage catalog's rooms (unity repo). */
+export const livingRoomIds = STAGE_ROOM_IDS;
+
+export type LivingRoomId = StageRoomId;

@@ -8,3 +8,6 @@ ios
 TWOHEARTS_PROJECT.md
 TWOHEARTS_PROJECT_TRACKER.md
 *firebase-adminsdk*.json
+# Generated from the unity repo (Tools/catalog/generate_stage_ts.mjs)
+*.generated.ts
+*.generated.json

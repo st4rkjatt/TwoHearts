@@ -1,4 +1,5 @@
 import { type LivingRoomId } from './rooms';
+import type { StageCharacterId } from './stage-character';
 import { type AvatarLook } from './wardrobe';
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 
@@ -24,6 +25,8 @@ export interface PublicUser {
   shareMood: boolean;
   shareLastSeen: boolean;
   avatarLook?: AvatarLook;
+  characterId?: StageCharacterId;
+  outfitId?: string;
   livingRoomId?: LivingRoomId;
   profilePhotoId?: string;
   profilePhotoUrl?: string;
@@ -91,6 +94,8 @@ export class UsersService {
       city: user.city,
       ...(user.sex ? { sex: user.sex } : {}),
       ...(user.avatarLook ? { avatarLook: user.avatarLook } : {}),
+      ...(user.characterId ? { characterId: user.characterId } : {}),
+      ...(user.outfitId ? { outfitId: user.outfitId } : {}),
       ...(user.livingRoomId ? { livingRoomId: user.livingRoomId } : {}),
       ...(user.dateOfBirth ? { dateOfBirth: user.dateOfBirth } : {}),
       ...(typeof age === 'number' ? { age } : {}),

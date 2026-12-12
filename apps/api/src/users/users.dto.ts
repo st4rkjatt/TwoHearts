@@ -1,4 +1,5 @@
 import { livingRoomIds, type LivingRoomId } from './rooms';
+import { stageCharacterIds, type StageCharacterId } from './stage-character';
 import { avatarLooks, type AvatarLook } from './wardrobe';
 import { Transform } from 'class-transformer';
 import {
@@ -23,6 +24,17 @@ class WardrobeDto {
   @ValidateIf((_object, value) => value !== undefined)
   @IsIn(avatarLooks)
   avatarLook?: AvatarLook;
+
+  /** A stage character; the controller checks the outfit and the profile's group. */
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsIn(stageCharacterIds)
+  characterId?: StageCharacterId;
+
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(40)
+  outfitId?: string;
 }
 
 export class UpdateProfileDto extends WardrobeDto {

@@ -1,4 +1,5 @@
 import { livingRoomIds, type LivingRoomId } from './rooms';
+import { stageCharacterIds, type StageCharacterId } from './stage-character';
 import { avatarLooks, type AvatarLook } from './wardrobe';
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument } from 'mongoose';
@@ -27,6 +28,13 @@ export class User {
 
   @Prop({ type: String, enum: [...avatarLooks] })
   avatarLook?: AvatarLook;
+
+  /** The character the Unity stage shows (shared catalog). Older apps still read avatarLook. */
+  @Prop({ type: String, enum: [...stageCharacterIds] })
+  characterId?: StageCharacterId;
+
+  @Prop({ type: String, maxlength: 40 })
+  outfitId?: string;
 
   @Prop({ type: String, enum: [...livingRoomIds] })
   livingRoomId?: LivingRoomId;

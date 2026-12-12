@@ -47,6 +47,8 @@ export interface TalkMember {
   id: string;
   displayName: string;
   avatarLook?: AvatarLook;
+  characterId?: string;
+  outfitId?: string;
   livingRoomId?: LivingRoomId;
 }
 
@@ -110,6 +112,8 @@ function toTalkMember(member: TalkMember): TalkMember {
     id: member.id,
     displayName: member.displayName,
     ...(member.avatarLook ? { avatarLook: member.avatarLook } : {}),
+    ...(member.characterId ? { characterId: member.characterId } : {}),
+    ...(member.outfitId ? { outfitId: member.outfitId } : {}),
     ...(member.livingRoomId ? { livingRoomId: member.livingRoomId } : {}),
   };
 }

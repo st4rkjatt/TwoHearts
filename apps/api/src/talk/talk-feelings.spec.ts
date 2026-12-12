@@ -274,7 +274,7 @@ describe('a feeling belongs to one couple', () => {
 });
 
 describe('parseSetFeeling', () => {
-  it.each(['happy', 'loved', 'calm', 'sad', 'missing', 'bored', 'crying', null])(
+  it.each(['happy', 'loved', 'calm', 'sad', 'missing', 'bored', 'crying', 'angry', null])(
     'takes %p',
     (feeling) => {
       const input = { clientActionId: 'a'.repeat(16), coupleId: 'c1', feeling };
