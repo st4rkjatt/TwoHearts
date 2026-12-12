@@ -1,3 +1,4 @@
+import type { StageCharacterId } from './stage-character';
 import { type LivingRoomId } from './rooms';
 import { type AvatarLook } from './wardrobe';
 import { Injectable } from '@nestjs/common';
@@ -22,6 +23,8 @@ export interface StoredUser {
   city: string;
   sex?: 'Male' | 'Female';
   avatarLook?: AvatarLook;
+  characterId?: StageCharacterId;
+  outfitId?: string;
   livingRoomId?: LivingRoomId;
   dateOfBirth?: string;
   age?: number | null;
@@ -49,6 +52,8 @@ export interface CreateStoredUser {
   city: string;
   sex?: 'Male' | 'Female';
   avatarLook?: AvatarLook;
+  characterId?: StageCharacterId;
+  outfitId?: string;
   dateOfBirth?: string;
   age?: number | null;
   relationshipStartDate?: string;
@@ -61,6 +66,8 @@ export interface UpdateStoredUser {
   city?: string;
   sex?: 'Male' | 'Female';
   avatarLook?: AvatarLook;
+  characterId?: StageCharacterId;
+  outfitId?: string;
   livingRoomId?: LivingRoomId;
   dateOfBirth?: string;
   age?: number | null;
@@ -101,6 +108,8 @@ function toStoredUser(value: UserDocument | Record<string, unknown>): StoredUser
     city: raw.city ?? '',
     ...(raw.sex ? { sex: raw.sex } : {}),
     ...(raw.avatarLook ? { avatarLook: raw.avatarLook } : {}),
+    ...(raw.characterId ? { characterId: raw.characterId } : {}),
+    ...(raw.outfitId ? { outfitId: String(raw.outfitId) } : {}),
     ...(raw.livingRoomId ? { livingRoomId: raw.livingRoomId } : {}),
     ...(raw.dateOfBirth ? { dateOfBirth: String(raw.dateOfBirth) } : {}),
     ...(raw.age !== undefined ? { age: raw.age } : {}),

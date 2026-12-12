@@ -38,6 +38,8 @@ export interface CouplePartnerSummary {
   city: string;
   relationshipStartDate?: string;
   avatarLook?: AvatarLook;
+  characterId?: string;
+  outfitId?: string;
   livingRoomId?: LivingRoomId;
   sharedMood?: string;
   online?: boolean;
@@ -238,6 +240,8 @@ export class CouplesService {
           displayName: partnerUser.displayName,
           city: partnerUser.city,
           ...(partnerUser.avatarLook ? { avatarLook: partnerUser.avatarLook } : {}),
+          ...(partnerUser.characterId ? { characterId: partnerUser.characterId } : {}),
+          ...(partnerUser.outfitId ? { outfitId: partnerUser.outfitId } : {}),
           ...(partnerUser.livingRoomId ? { livingRoomId: partnerUser.livingRoomId } : {}),
           ...(partnerUser.relationshipStartDate
             ? { relationshipStartDate: partnerUser.relationshipStartDate }
