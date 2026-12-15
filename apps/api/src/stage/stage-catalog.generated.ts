@@ -33,3 +33,16 @@ export type StageRoomId = (typeof STAGE_ROOM_IDS)[number];
 
 export const STAGE_FEELING_IDS = ['happy', 'loved', 'calm', 'sad', 'missing', 'bored', 'crying', 'angry'] as const;
 export type StageFeelingId = (typeof STAGE_FEELING_IDS)[number];
+
+/** One-shot actions (a smile, a wave) and how many seconds each plays. */
+export const STAGE_ACTION_SECONDS = {
+  smile: 3,
+  laugh: 3.5,
+  shy: 3,
+  kiss: 2.5,
+  surprised: 2.5,
+  pout: 3,
+  wave: 3,
+  dance: 8,
+} as const;
+export type StageActionId = keyof typeof STAGE_ACTION_SECONDS;

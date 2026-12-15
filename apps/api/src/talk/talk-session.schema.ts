@@ -3,6 +3,8 @@ import { HydratedDocument } from 'mongoose';
 
 import type { TalkFeeling } from './talk-feelings';
 import type { PickedUpFlower, TalkFlower } from './talk-flowers';
+import type { TalkMoment } from './talk-moments';
+import type { TalkPosture } from './talk-postures';
 import type { TalkVisit } from './talk-visits';
 
 export type TalkSessionDocument = HydratedDocument<TalkSession>;
@@ -24,6 +26,14 @@ export class TalkSession {
   /** The rose waiting for each person, by user id. */
   @Prop({ type: Object, default: {} })
   flowers?: Record<string, TalkFlower>;
+
+  /** Who stands or lies down rather than sits, by user id. */
+  @Prop({ type: Object, default: {} })
+  postures?: Record<string, TalkPosture>;
+
+  /** The last moment each person played (a smile, a wave), by user id. */
+  @Prop({ type: Object, default: {} })
+  moments?: Record<string, TalkMoment>;
 
   /** The last rose each person picked up, by user id. */
   @Prop({ type: Object, default: {} })

@@ -15,6 +15,8 @@ import { socketOptions } from '../messages/socket-origin';
 import { userRoom } from '../messages/socket-rooms';
 import { parseTalkAction, TalkActionInput } from './talk-actions';
 import { parseSetFeeling } from './talk-feelings';
+import { parsePlayMoment } from './talk-moments';
+import { parseSetPosture } from './talk-postures';
 import { parsePickUpFlower } from './talk-flowers';
 import { TalkPresence, TalkPresenceService } from './talk-presence.service';
 import { TalkActionResult, TalkService } from './talk.service';
@@ -35,6 +37,8 @@ type ActionReply =
   | Extract<TalkActionResult, { ok: false }>;
 
 const FEELINGS_PER_MINUTE = 30;
+const POSTURES_PER_MINUTE = 30;
+const MOMENTS_PER_MINUTE = 40;
 const FLOWER_ACTIONS_PER_MINUTE = 30;
 const KNOCKS_PER_MINUTE = 10;
 const VISIT_ACTIONS_PER_MINUTE = 60;
@@ -49,6 +53,8 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
 
   private server?: Server;
   private readonly feelingLimit = new MessageRateLimiter(FEELINGS_PER_MINUTE, 60_000);
+  private readonly postureLimit = new MessageRateLimiter(POSTURES_PER_MINUTE, 60_000);
+  private readonly momentLimit = new MessageRateLimiter(MOMENTS_PER_MINUTE, 60_000);
   private readonly flowerLimit = new MessageRateLimiter(FLOWER_ACTIONS_PER_MINUTE, 60_000);
   private readonly knockLimit = new MessageRateLimiter(KNOCKS_PER_MINUTE, 60_000);
   /** Apart from knocking: ending a moment must always be possible. */
@@ -117,6 +123,28 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   ): Promise<ActionReply> {
     return this.act(client, this.feelingLimit, parseSetFeeling(body), (userId, input) =>
       this.talk.setFeeling(userId, input),
+    );
+  }
+
+  /** Works from Home as well, as feelings do. */
+  @SubscribeMessage('talk:posture:set')
+  setPosture(
+    @ConnectedSocket() client: TalkSocket,
+    @MessageBody() body: unknown,
+  ): Promise<ActionReply> {
+    return this.act(client, this.postureLimit, parseSetPosture(body), (userId, input) =>
+      this.talk.setPosture(userId, input),
+    );
+  }
+
+  /** A smile, a wave, a dance: played on both phones (works from Home too). */
+  @SubscribeMessage('talk:moment:play')
+  playMoment(
+    @ConnectedSocket() client: TalkSocket,
+    @MessageBody() body: unknown,
+  ): Promise<ActionReply> {
+    return this.act(client, this.momentLimit, parsePlayMoment(body), (userId, input) =>
+      this.talk.playMoment(userId, input),
     );
   }
 

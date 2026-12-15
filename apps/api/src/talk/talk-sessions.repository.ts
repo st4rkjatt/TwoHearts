@@ -4,6 +4,8 @@ import { Model } from 'mongoose';
 
 import type { TalkFeeling } from './talk-feelings';
 import type { PickedUpFlower, TalkFlower } from './talk-flowers';
+import type { TalkMoment } from './talk-moments';
+import type { TalkPosture } from './talk-postures';
 import { TalkSession } from './talk-session.schema';
 import type { TalkVisit, VisitRefusal, Visiting, VisitStep } from './talk-visits';
 
@@ -18,6 +20,23 @@ export interface StoredTalkSession extends Visiting {
   flowers: Record<string, TalkFlower>;
   /** The last rose each person picked up, however long ago. */
   pickedUp: Record<string, PickedUpFlower>;
+  /** Who stands or lies down, by user id; whoever sits is not listed. */
+  postures: Record<string, TalkPosture>;
+  /** The last moment each person played, by user id. */
+  moments: Record<string, TalkMoment>;
+}
+
+export interface MomentChange {
+  coupleId: string;
+  userId: string;
+  moment: TalkMoment;
+}
+
+export interface PostureChange {
+  coupleId: string;
+  userId: string;
+  clientActionId: string;
+  posture: TalkPosture;
 }
 
 export interface FeelingChange {
@@ -69,6 +88,10 @@ export interface TalkSessionsRepository {
    * session as it is now, unchanged for an action seen before, or undefined when there is none.
    */
   setFeeling(change: FeelingChange): Promise<StoredTalkSession | undefined>;
+  /** As setFeeling: one step, an action seen before changes nothing. */
+  setPosture(change: PostureChange): Promise<StoredTalkSession | undefined>;
+  /** As setPosture; the moment's id is its action id. */
+  playMoment(change: MomentChange): Promise<StoredTalkSession | undefined>;
   /** Not done while another rose is still waiting for that person. */
   sendFlower(send: FlowerSend): Promise<ActionOutcome | undefined>;
   /** Not done when that rose is no longer waiting, so it is picked up exactly once. */
@@ -93,6 +116,8 @@ function toStored(value: {
   feelings?: Record<string, TalkFeeling>;
   flowers?: Record<string, TalkFlower>;
   pickedUp?: Record<string, PickedUpFlower>;
+  postures?: Record<string, TalkPosture>;
+  moments?: Record<string, TalkMoment>;
   visit?: TalkVisit;
   knockAgainAt?: Record<string, Date>;
   awaySince?: Record<string, Date>;
@@ -103,6 +128,8 @@ function toStored(value: {
     feelings: { ...(value.feelings ?? {}) },
     flowers: { ...(value.flowers ?? {}) },
     pickedUp: { ...(value.pickedUp ?? {}) },
+    postures: { ...(value.postures ?? {}) },
+    moments: { ...(value.moments ?? {}) },
     ...(value.visit ? { visit: value.visit } : {}),
     knockAgainAt: { ...(value.knockAgainAt ?? {}) },
     awaySince: { ...(value.awaySince ?? {}) },
@@ -120,6 +147,8 @@ export class InMemoryTalkSessionsRepository implements TalkSessionsRepository {
       feelings: {},
       flowers: {},
       pickedUp: {},
+      postures: {},
+      moments: {},
       knockAgainAt: {},
       recentActions: [],
     };
@@ -134,6 +163,27 @@ export class InMemoryTalkSessionsRepository implements TalkSessionsRepository {
       if (change.feeling) session.feelings[change.userId] = change.feeling;
       else delete session.feelings[change.userId];
       this.count(session, change.clientActionId);
+    }
+    return toStored(session);
+  }
+
+  async setPosture(change: PostureChange): Promise<StoredTalkSession | undefined> {
+    const session = this.sessions.get(change.coupleId);
+    if (!session) return undefined;
+    if (!session.recentActions.includes(change.clientActionId)) {
+      if (change.posture === 'sit') delete session.postures[change.userId];
+      else session.postures[change.userId] = change.posture;
+      this.count(session, change.clientActionId);
+    }
+    return toStored(session);
+  }
+
+  async playMoment(change: MomentChange): Promise<StoredTalkSession | undefined> {
+    const session = this.sessions.get(change.coupleId);
+    if (!session) return undefined;
+    if (!session.recentActions.includes(change.moment.id)) {
+      session.moments[change.userId] = change.moment;
+      this.count(session, change.moment.id);
     }
     return toStored(session);
   }
@@ -254,6 +304,40 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
           ...(feeling ? { $set: { [field]: feeling } } : { $unset: { [field]: 1 } }),
           ...counted(clientActionId),
         },
+        { new: true },
+      )
+      .lean()
+      .exec();
+    const session = changed ?? (await this.model.findOne({ coupleId }).lean().exec());
+    return session ? toStored(session) : undefined;
+  }
+
+  async setPosture(change: PostureChange): Promise<StoredTalkSession | undefined> {
+    const { coupleId, userId, clientActionId, posture } = change;
+    assertFieldName(userId);
+    const field = `postures.${userId}`;
+    const changed = await this.model
+      .findOneAndUpdate(
+        { coupleId, recentActions: { $ne: clientActionId } },
+        {
+          ...(posture === 'sit' ? { $unset: { [field]: 1 } } : { $set: { [field]: posture } }),
+          ...counted(clientActionId),
+        },
+        { new: true },
+      )
+      .lean()
+      .exec();
+    const session = changed ?? (await this.model.findOne({ coupleId }).lean().exec());
+    return session ? toStored(session) : undefined;
+  }
+
+  async playMoment(change: MomentChange): Promise<StoredTalkSession | undefined> {
+    const { coupleId, userId, moment } = change;
+    assertFieldName(userId);
+    const changed = await this.model
+      .findOneAndUpdate(
+        { coupleId, recentActions: { $ne: moment.id } },
+        { $set: { [`moments.${userId}`]: moment }, ...counted(moment.id) },
         { new: true },
       )
       .lean()

@@ -13,6 +13,8 @@ import {
   SetFeelingInput,
   toPublicFeeling,
 } from './talk-feelings';
+import { PlayMomentInput, PublicTalkMoment, toPublicMoments } from './talk-moments';
+import { SetPostureInput, toPublicPostures } from './talk-postures';
 import {
   PickUpFlowerInput,
   PublicPickedUpFlower,
@@ -61,6 +63,8 @@ export interface PublicTalkSession {
   partner: TalkMember & { feeling?: PublicTalkFeeling; presence: TalkPresence };
   flowers: PublicTalkState['flowers'];
   pickedUp: PublicTalkState['pickedUp'];
+  postures?: PublicTalkState['postures'];
+  moments?: PublicTalkState['moments'];
   visit: PublicTalkState['visit'];
   knockAgainAt: PublicTalkState['knockAgainAt'];
 }
@@ -76,6 +80,10 @@ export interface PublicTalkState {
   flowers: Record<string, PublicTalkFlower>;
   /** Roses picked up a moment ago, by user id. */
   pickedUp: Record<string, PublicPickedUpFlower>;
+  /** Who stands or lies down, by user id; missing while everyone sits. */
+  postures?: Record<string, 'stand' | 'lie'>;
+  /** Moments still playing (a smile, a wave), by user id; missing when none is. */
+  moments?: Record<string, PublicTalkMoment>;
   /** The visit that is going on, or ended a moment ago. */
   visit: PublicTalkVisit | null;
   /** Who was told "not now" and has to let it be until then, by user id. */
@@ -89,6 +97,8 @@ export type TalkActionResult =
   | { ok: false; code: 'FLOWER_WAITING' | 'FLOWER_GONE' | VisitRefusal; state: PublicTalkState };
 
 function toPublicState(session: StoredTalkSession, now: Date): PublicTalkState {
+  const postures = toPublicPostures(session.postures);
+  const moments = toPublicMoments(session.moments, now);
   const feelings: Record<string, PublicTalkFeeling> = {};
   for (const [userId, value] of Object.entries(session.feelings)) {
     const feeling = toPublicFeeling(value, now);
@@ -101,6 +111,8 @@ function toPublicState(session: StoredTalkSession, now: Date): PublicTalkState {
     feelings,
     flowers: toPublicFlowers(session.flowers),
     pickedUp: toPublicPickUps(session.pickedUp, now),
+    ...(Object.keys(postures).length > 0 ? { postures } : {}),
+    ...(Object.keys(moments).length > 0 ? { moments } : {}),
     visit: toPublicVisit(session.visit, now, session.awaySince),
     knockAgainAt: toPublicKnockAgain(session.knockAgainAt, now),
   };
@@ -152,6 +164,31 @@ export class TalkService implements OnModuleInit {
         presence,
       },
     };
+  }
+
+  /** Sitting, standing or lying down in one's Talk room: both phones draw it. */
+  setPosture(userId: string, input: SetPostureInput): Promise<TalkActionResult> {
+    return this.act(userId, input, async () => {
+      const session = await this.sessions.setPosture({
+        coupleId: input.coupleId,
+        userId,
+        clientActionId: input.clientActionId,
+        posture: input.posture,
+      });
+      return session && { session, done: true };
+    });
+  }
+
+  /** A short action on one's character, played on both phones. */
+  playMoment(userId: string, input: PlayMomentInput): Promise<TalkActionResult> {
+    return this.act(userId, input, async () => {
+      const session = await this.sessions.playMoment({
+        coupleId: input.coupleId,
+        userId,
+        moment: { action: input.action, id: input.clientActionId, at: new Date() },
+      });
+      return session && { session, done: true };
+    });
   }
 
   /** Choosing a feeling is sharing it: it goes to the partner of that couple and to nobody else. */
