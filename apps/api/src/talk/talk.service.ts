@@ -81,7 +81,7 @@ export interface PublicTalkState {
   /** Roses picked up a moment ago, by user id. */
   pickedUp: Record<string, PublicPickedUpFlower>;
   /** Who stands or lies down, by user id; missing while everyone sits. */
-  postures?: Record<string, 'stand' | 'lie'>;
+  postures?: Record<string, 'stand' | 'lie' | 'chai'>;
   /** Moments still playing (a smile, a wave), by user id; missing when none is. */
   moments?: Record<string, PublicTalkMoment>;
   /** The visit that is going on, or ended a moment ago. */

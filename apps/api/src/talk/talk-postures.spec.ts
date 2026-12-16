@@ -66,6 +66,12 @@ describe('a posture in Talk', () => {
     const session = await t.talk.getSession(auth(t.aman.id));
     expect(session.postures).toEqual({ [t.priya.id]: 'lie', [t.aman.id]: 'stand' });
 
+    await t.take(t.aman.id, 'chai');
+    expect((await t.talk.getSession(auth(t.priya.id))).postures).toEqual({
+      [t.priya.id]: 'lie',
+      [t.aman.id]: 'chai',
+    });
+
     await t.take(t.priya.id, 'sit');
     await t.take(t.aman.id, 'sit');
     const seated = await t.talk.getSession(auth(t.priya.id));
