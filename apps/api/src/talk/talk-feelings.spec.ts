@@ -3,6 +3,7 @@ import { CouplesService } from '../couples/couples.service';
 import { InMemoryUsersRepository } from '../users/users.repository';
 import { UsersService } from '../users/users.service';
 import { FEELING_LIFETIME_MS, parseSetFeeling } from './talk-feelings';
+import { STAGE_FEELING_IDS } from '../stage/stage-catalog.generated';
 import { TalkPresenceService } from './talk-presence.service';
 import { InMemoryTalkSessionsRepository, RECENT_ACTIONS } from './talk-sessions.repository';
 import { PublicTalkState, TalkService } from './talk.service';
@@ -65,6 +66,19 @@ async function build() {
 describe('a live feeling', () => {
   beforeEach(() => jest.useFakeTimers({ now: new Date('2026-12-01T10:00:00.000Z') }));
   afterEach(() => jest.useRealTimers());
+
+  it.each(STAGE_FEELING_IDS)('restores %s on the other phone with the original start', async (feeling) => {
+    const t = await build();
+    const reply = await t.choose(t.aman.id, feeling);
+    expect(reply.ok).toBe(true);
+    expect(t.sent).toHaveLength(2);
+    const shown = t.sent[0]!.payload.feelings[t.aman.id];
+    expect(shown).toMatchObject({ feeling, since: new Date().toISOString() });
+    expect(t.sent[1]!.payload.feelings[t.aman.id]).toEqual(shown);
+    jest.advanceTimersByTime(1234);
+    expect((await t.session(t.priya.id)).partner.feeling).toEqual(shown);
+    expect((await t.session(t.aman.id)).me.feeling).toEqual(shown);
+  });
 
   it('reaches both people of the couple, and nobody else', async () => {
     const t = await build();
@@ -274,7 +288,7 @@ describe('a feeling belongs to one couple', () => {
 });
 
 describe('parseSetFeeling', () => {
-  it.each(['happy', 'loved', 'calm', 'sad', 'missing', 'bored', 'crying', 'angry', null])(
+  it.each([...STAGE_FEELING_IDS, null])(
     'takes %p',
     (feeling) => {
       const input = { clientActionId: 'a'.repeat(16), coupleId: 'c1', feeling };

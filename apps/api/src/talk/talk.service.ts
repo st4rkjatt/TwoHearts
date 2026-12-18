@@ -98,7 +98,8 @@ export type TalkActionResult =
 
 function toPublicState(session: StoredTalkSession, now: Date): PublicTalkState {
   const postures = toPublicPostures(session.postures);
-  const moments = toPublicMoments(session.moments, now);
+  const visit = toPublicVisit(session.visit, now, session.awaySince);
+  const moments = toPublicMoments(session.moments, now, visit?.state === 'together');
   const feelings: Record<string, PublicTalkFeeling> = {};
   for (const [userId, value] of Object.entries(session.feelings)) {
     const feeling = toPublicFeeling(value, now);
@@ -113,7 +114,7 @@ function toPublicState(session: StoredTalkSession, now: Date): PublicTalkState {
     pickedUp: toPublicPickUps(session.pickedUp, now),
     ...(Object.keys(postures).length > 0 ? { postures } : {}),
     ...(Object.keys(moments).length > 0 ? { moments } : {}),
-    visit: toPublicVisit(session.visit, now, session.awaySince),
+    visit,
     knockAgainAt: toPublicKnockAgain(session.knockAgainAt, now),
   };
 }
@@ -181,14 +182,14 @@ export class TalkService implements OnModuleInit {
 
   /** A short action on one's character, played on both phones. */
   playMoment(userId: string, input: PlayMomentInput): Promise<TalkActionResult> {
-    return this.act(userId, input, async () => {
-      const session = await this.sessions.playMoment({
+    return this.act(userId, input, () =>
+      this.sessions.playMoment({
         coupleId: input.coupleId,
         userId,
+        visitId: input.visitId,
         moment: { action: input.action, id: input.clientActionId, at: new Date() },
-      });
-      return session && { session, done: true };
-    });
+      }),
+    );
   }
 
   /** Choosing a feeling is sharing it: it goes to the partner of that couple and to nobody else. */

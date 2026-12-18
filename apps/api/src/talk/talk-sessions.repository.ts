@@ -4,7 +4,7 @@ import { Model } from 'mongoose';
 
 import type { TalkFeeling } from './talk-feelings';
 import type { PickedUpFlower, TalkFlower } from './talk-flowers';
-import type { TalkMoment } from './talk-moments';
+import { nextMoments, type TalkMoment } from './talk-moments';
 import type { TalkPosture } from './talk-postures';
 import { TalkSession } from './talk-session.schema';
 import type { TalkVisit, VisitRefusal, Visiting, VisitStep } from './talk-visits';
@@ -30,6 +30,7 @@ export interface MomentChange {
   coupleId: string;
   userId: string;
   moment: TalkMoment;
+  visitId?: string;
 }
 
 export interface PostureChange {
@@ -91,7 +92,7 @@ export interface TalkSessionsRepository {
   /** As setFeeling: one step, an action seen before changes nothing. */
   setPosture(change: PostureChange): Promise<StoredTalkSession | undefined>;
   /** As setPosture; the moment's id is its action id. */
-  playMoment(change: MomentChange): Promise<StoredTalkSession | undefined>;
+  playMoment(change: MomentChange): Promise<ActionOutcome | undefined>;
   /** Not done while another rose is still waiting for that person. */
   sendFlower(send: FlowerSend): Promise<ActionOutcome | undefined>;
   /** Not done when that rose is no longer waiting, so it is picked up exactly once. */
@@ -178,14 +179,16 @@ export class InMemoryTalkSessionsRepository implements TalkSessionsRepository {
     return toStored(session);
   }
 
-  async playMoment(change: MomentChange): Promise<StoredTalkSession | undefined> {
+  async playMoment(change: MomentChange): Promise<ActionOutcome | undefined> {
     const session = this.sessions.get(change.coupleId);
     if (!session) return undefined;
     if (!session.recentActions.includes(change.moment.id)) {
-      session.moments[change.userId] = change.moment;
+      const next = nextMoments(session, change);
+      if ('refused' in next) return { session: toStored(session), done: false, refused: next.refused };
+      session.moments = next.moments;
       this.count(session, change.moment.id);
     }
-    return toStored(session);
+    return { session: toStored(session), done: true };
   }
 
   async sendFlower({ coupleId, recipientId, flower }: FlowerSend) {
@@ -331,19 +334,27 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
     return session ? toStored(session) : undefined;
   }
 
-  async playMoment(change: MomentChange): Promise<StoredTalkSession | undefined> {
+  async playMoment(change: MomentChange): Promise<ActionOutcome | undefined> {
     const { coupleId, userId, moment } = change;
     assertFieldName(userId);
-    const changed = await this.model
-      .findOneAndUpdate(
-        { coupleId, recentActions: { $ne: moment.id } },
-        { $set: { [`moments.${userId}`]: moment }, ...counted(moment.id) },
-        { new: true },
-      )
-      .lean()
-      .exec();
-    const session = changed ?? (await this.model.findOne({ coupleId }).lean().exec());
-    return session ? toStored(session) : undefined;
+    for (let i = 0; i < VISIT_TRIES; i += 1) {
+      const now = await this.model.findOne({ coupleId }).lean().exec();
+      if (!now) return undefined;
+      const session = toStored(now);
+      if (now.recentActions?.includes(moment.id)) return { session, done: true };
+      const next = nextMoments(session, change);
+      if ('refused' in next) return { session, done: false, refused: next.refused };
+      const changed = await this.model
+        .findOneAndUpdate(
+          { coupleId, version: now.version },
+          { $set: next, ...counted(moment.id) },
+          { new: true },
+        )
+        .lean()
+        .exec();
+      if (changed) return { session: toStored(changed), done: true };
+    }
+    throw new Error('The session keeps changing');
   }
 
   async sendFlower({ coupleId, recipientId, flower }: FlowerSend) {

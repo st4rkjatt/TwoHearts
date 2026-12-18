@@ -2,7 +2,9 @@ import { InMemoryCouplesRepository } from '../couples/couples.repository';
 import { CouplesService } from '../couples/couples.service';
 import { InMemoryUsersRepository } from '../users/users.repository';
 import { UsersService } from '../users/users.service';
-import { parsePlayMoment } from './talk-moments';
+import { PAIRED_MOMENTS, parsePlayMoment } from './talk-moments';
+import { ENTER_MS } from './talk-visits';
+import { STAGE_ACTION_SECONDS } from '../stage/stage-catalog.generated';
 import { TalkPresenceService } from './talk-presence.service';
 import { InMemoryTalkSessionsRepository } from './talk-sessions.repository';
 import { PublicTalkState, TalkService } from './talk.service';
@@ -53,6 +55,42 @@ async function build() {
 describe('a moment in Talk', () => {
   beforeEach(() => jest.useFakeTimers({ now: new Date('2026-12-16T10:00:00.000Z') }));
   afterEach(() => jest.useRealTimers());
+
+  it.each(Object.keys(STAGE_ACTION_SECONDS).filter((id) => !(PAIRED_MOMENTS as readonly string[]).includes(id)))(
+    'sends %s once to both people outside a visit', async (what) => {
+      const t = await build();
+      expect(await t.play(t.priya.id, what)).toMatchObject({ ok: true });
+      expect(t.sent).toHaveLength(2);
+      expect(t.sent[0]!.payload.moments?.[t.priya.id]).toMatchObject({ action: what });
+      expect(t.sent[1]!.payload).toEqual(t.sent[0]!.payload);
+    },
+  );
+
+  it.each(PAIRED_MOMENTS)('keeps %s inside one joined visit, even on retry and leave', async (what) => {
+    const t = await build();
+    const coupleId = t.couple.id;
+    const visitId = action();
+    const request = { clientActionId: action(), visitId };
+    expect(await t.play(t.priya.id, what)).toMatchObject({ ok: false, code: 'BAD_REQUEST' });
+    expect(await t.play(t.priya.id, what, request)).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+    await t.talk.knock(t.aman.id, { coupleId, clientActionId: visitId });
+    await t.talk.respond(t.priya.id, { coupleId, clientActionId: action(), visitId, accept: true });
+    jest.advanceTimersByTime(ENTER_MS - 1);
+    expect(await t.play(t.priya.id, what, request)).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+    jest.advanceTimersByTime(1);
+    expect(await t.play(t.priya.id, what, { visitId: action() })).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+    const played = await t.play(t.priya.id, what, request);
+    expect(played).toMatchObject({ ok: true });
+    expect(t.sent).toHaveLength(2);
+    expect(t.sent[0]!.payload.moments?.[t.priya.id]).toMatchObject({ action: what, id: request.clientActionId });
+    expect(t.sent[1]!.payload).toEqual(t.sent[0]!.payload);
+    expect(await t.play(t.priya.id, what, request)).toEqual(played);
+    expect(await t.play(t.aman.id, 'hug', { visitId })).toMatchObject({ ok: false, code: 'VISIT_BUSY' });
+    expect(await t.play(t.aman.id, 'dance')).toMatchObject({ ok: false, code: 'VISIT_BUSY' });
+    await t.talk.leaveVisit(t.priya.id, { coupleId, clientActionId: action(), visitId });
+    expect((await t.talk.getSession(auth(t.aman.id))).moments).toBeUndefined();
+    expect(await t.play(t.priya.id, what, { visitId })).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+  });
 
   it('reaches both phones with when it started', async () => {
     const t = await build();
