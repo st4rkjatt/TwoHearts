@@ -2,7 +2,7 @@ import { InMemoryCouplesRepository } from '../couples/couples.repository';
 import { CouplesService } from '../couples/couples.service';
 import { InMemoryUsersRepository } from '../users/users.repository';
 import { UsersService } from '../users/users.service';
-import { PAIRED_MOMENTS, parsePlayMoment } from './talk-moments';
+import { END_TOGETHER, PAIRED_MOMENTS, parsePlayMoment } from './talk-moments';
 import { ENTER_MS } from './talk-visits';
 import { STAGE_ACTION_SECONDS } from '../stage/stage-catalog.generated';
 import { TalkPresenceService } from './talk-presence.service';
@@ -66,7 +66,7 @@ describe('a moment in Talk', () => {
     },
   );
 
-  it.each(PAIRED_MOMENTS)('keeps %s inside one joined visit, even on retry and leave', async (what) => {
+  it.each(PAIRED_MOMENTS.filter((id) => id !== END_TOGETHER))('keeps %s inside one joined visit, even on retry and leave', async (what) => {
     const t = await build();
     const coupleId = t.couple.id;
     const visitId = action();
@@ -90,6 +90,38 @@ describe('a moment in Talk', () => {
     await t.talk.leaveVisit(t.priya.id, { coupleId, clientActionId: action(), visitId });
     expect((await t.talk.getSession(auth(t.aman.id))).moments).toBeUndefined();
     expect(await t.play(t.priya.id, what, { visitId })).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+  });
+
+  it('has every Together moment of the stage, all inside a visit', () => {
+    for (const id of ['shoulder_rest', 'forehead_touch', 'cheek_kiss', 'cuddle', 'eye_contact', 'head_pat',
+      'shoulder_massage', 'emotional_comfort', 'head_massage', 'couple_dance', 'shared_laugh', 'emotional_hug',
+      'reunion_hug', 'relax_together', 'hold_hands', 'hug', 'handshake', 'sit_together'])
+      expect(PAIRED_MOMENTS).toContain(id);
+  });
+
+  it('ends a Together moment early on both phones; the next waits until they have let go', async () => {
+    const t = await build();
+    const coupleId = t.couple.id;
+    const visitId = action();
+    await t.talk.knock(t.aman.id, { coupleId, clientActionId: visitId });
+    await t.talk.respond(t.priya.id, { coupleId, clientActionId: action(), visitId, accept: true });
+    jest.advanceTimersByTime(ENTER_MS);
+    // Nothing to end yet: fine, and nothing changes.
+    expect(await t.play(t.aman.id, END_TOGETHER, { visitId })).toMatchObject({ ok: true });
+    expect((await t.talk.getSession(auth(t.aman.id))).moments).toBeUndefined();
+    expect(await t.play(t.priya.id, 'cuddle', { visitId })).toMatchObject({ ok: true });
+    jest.advanceTimersByTime(6000);
+    expect(await t.play(t.aman.id, 'hug', { visitId })).toMatchObject({ ok: false, code: 'VISIT_BUSY' });
+    expect(await t.play(t.aman.id, END_TOGETHER, { visitId: action() })).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+    expect(await t.play(t.aman.id, END_TOGETHER, { visitId })).toMatchObject({ ok: true });
+    // A phone that looks now sees it ended, not the cuddle to play again.
+    const moments = (await t.talk.getSession(auth(t.priya.id))).moments;
+    expect(moments?.[t.aman.id]).toMatchObject({ action: END_TOGETHER });
+    expect(moments?.[t.priya.id]).toBeUndefined();
+    // They are still letting go / getting up for the end's seconds.
+    expect(await t.play(t.aman.id, 'hug', { visitId })).toMatchObject({ ok: false, code: 'VISIT_BUSY' });
+    jest.advanceTimersByTime(STAGE_ACTION_SECONDS[END_TOGETHER] * 1000);
+    expect(await t.play(t.aman.id, 'hug', { visitId })).toMatchObject({ ok: true });
   });
 
   it('reaches both phones with when it started', async () => {
