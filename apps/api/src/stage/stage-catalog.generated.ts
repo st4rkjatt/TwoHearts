@@ -3,7 +3,7 @@
 
 export const STAGE_CATALOG_VERSION = 2;
 
-export const STAGE_CHARACTER_IDS = ['rahul', 'priya', 'boy', 'snow', 'rain', 'twoh_boy', 'twoh_girl', 'vroid_girl', 'savi', 'savi_gray', 'hikari', 'long_hair', 'libby'] as const;
+export const STAGE_CHARACTER_IDS = ['rahul', 'priya', 'boy', 'snow', 'rain', 'twoh_boy', 'twoh_girl', 'vroid_girl', 'savi', 'savi_gray', 'hikari', 'long_hair', 'libby', 'camila'] as const;
 export type StageCharacterId = (typeof STAGE_CHARACTER_IDS)[number];
 
 /** Outfits per character; the first one is the default. */
@@ -21,6 +21,7 @@ export const STAGE_OUTFITS: Record<StageCharacterId, readonly string[]> = {
   hikari: ['default'],
   long_hair: ['default'],
   libby: ['default'],
+  camila: ['default'],
 };
 
 /** Male or Female: a profile may only pick a character from its own group. */
@@ -38,6 +39,7 @@ export const STAGE_CHARACTER_GROUPS: Record<StageCharacterId, 'Male' | 'Female'>
   hikari: 'Female',
   long_hair: 'Female',
   libby: 'Female',
+  camila: 'Female',
 };
 
 export const STAGE_ROOM_IDS = ['sage_studio', 'twilight_loft', 'indigo', 'rose'] as const;
