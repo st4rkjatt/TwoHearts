@@ -13,7 +13,15 @@ import {
   SetFeelingInput,
   toPublicFeeling,
 } from './talk-feelings';
-import { PlayMomentInput, PublicTalkMoment, toPublicMoments } from './talk-moments';
+import {
+  AnswerMomentInput,
+  AskMomentInput,
+  PlayMomentInput,
+  PublicTalkAsk,
+  PublicTalkMoment,
+  toPublicAsk,
+  toPublicMoments,
+} from './talk-moments';
 import { SetPostureInput, toPublicPostures } from './talk-postures';
 import {
   PickUpFlowerInput,
@@ -65,6 +73,7 @@ export interface PublicTalkSession {
   pickedUp: PublicTalkState['pickedUp'];
   postures?: PublicTalkState['postures'];
   moments?: PublicTalkState['moments'];
+  ask?: PublicTalkState['ask'];
   visit: PublicTalkState['visit'];
   knockAgainAt: PublicTalkState['knockAgainAt'];
 }
@@ -84,6 +93,8 @@ export interface PublicTalkState {
   postures?: Record<string, 'stand' | 'lie' | 'chai'>;
   /** Moments still playing (a smile, a wave), by user id; missing when none is. */
   moments?: Record<string, PublicTalkMoment>;
+  /** Asking for a Together moment in the visit they are together in, or how that went; missing otherwise. */
+  ask?: PublicTalkAsk;
   /** The visit that is going on, or ended a moment ago. */
   visit: PublicTalkVisit | null;
   /** Who was told "not now" and has to let it be until then, by user id. */
@@ -100,6 +111,7 @@ function toPublicState(session: StoredTalkSession, now: Date): PublicTalkState {
   const postures = toPublicPostures(session.postures);
   const visit = toPublicVisit(session.visit, now, session.awaySince);
   const moments = toPublicMoments(session.moments, now, visit?.state === 'together');
+  const ask = toPublicAsk(session.ask, now, visit?.state === 'together' ? visit.id : undefined);
   const feelings: Record<string, PublicTalkFeeling> = {};
   for (const [userId, value] of Object.entries(session.feelings)) {
     const feeling = toPublicFeeling(value, now);
@@ -114,6 +126,7 @@ function toPublicState(session: StoredTalkSession, now: Date): PublicTalkState {
     pickedUp: toPublicPickUps(session.pickedUp, now),
     ...(Object.keys(postures).length > 0 ? { postures } : {}),
     ...(Object.keys(moments).length > 0 ? { moments } : {}),
+    ...(ask ? { ask } : {}),
     visit,
     knockAgainAt: toPublicKnockAgain(session.knockAgainAt, now),
   };
@@ -186,8 +199,35 @@ export class TalkService implements OnModuleInit {
       this.sessions.playMoment({
         coupleId: input.coupleId,
         userId,
+        id: input.clientActionId,
         visitId: input.visitId,
-        moment: { action: input.action, id: input.clientActionId, at: new Date() },
+        step: { play: { action: input.action, id: input.clientActionId, at: new Date() } },
+      }),
+    );
+  }
+
+  /** Asks the other to do a Together moment; it plays on both phones once they say yes. */
+  askMoment(userId: string, input: AskMomentInput): Promise<TalkActionResult> {
+    return this.act(userId, input, () =>
+      this.sessions.playMoment({
+        coupleId: input.coupleId,
+        userId,
+        id: input.clientActionId,
+        visitId: input.visitId,
+        step: { ask: { action: input.action, id: input.clientActionId, at: new Date() } },
+      }),
+    );
+  }
+
+  /** Yes (it plays now on both phones) or no to being asked; or, by the asker, taking it back. */
+  answerMoment(userId: string, input: AnswerMomentInput): Promise<TalkActionResult> {
+    return this.act(userId, input, () =>
+      this.sessions.playMoment({
+        coupleId: input.coupleId,
+        userId,
+        id: input.clientActionId,
+        visitId: input.visitId,
+        step: { answer: { askId: input.askId, reply: input.reply, at: new Date() } },
       }),
     );
   }

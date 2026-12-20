@@ -4,7 +4,7 @@ import { Model } from 'mongoose';
 
 import type { TalkFeeling } from './talk-feelings';
 import type { PickedUpFlower, TalkFlower } from './talk-flowers';
-import { nextMoments, type TalkMoment } from './talk-moments';
+import { nextMoments, type MomentStep, type TalkAsk, type TalkMoment } from './talk-moments';
 import type { TalkPosture } from './talk-postures';
 import { TalkSession } from './talk-session.schema';
 import type { TalkVisit, VisitRefusal, Visiting, VisitStep } from './talk-visits';
@@ -24,12 +24,16 @@ export interface StoredTalkSession extends Visiting {
   postures: Record<string, TalkPosture>;
   /** The last moment each person played, by user id. */
   moments: Record<string, TalkMoment>;
+  /** The last time someone asked for a Together moment, answered or not. */
+  ask?: TalkAsk;
 }
 
 export interface MomentChange {
   coupleId: string;
   userId: string;
-  moment: TalkMoment;
+  /** The action's id: an action sent again counts once. */
+  id: string;
+  step: MomentStep;
   visitId?: string;
 }
 
@@ -119,6 +123,7 @@ function toStored(value: {
   pickedUp?: Record<string, PickedUpFlower>;
   postures?: Record<string, TalkPosture>;
   moments?: Record<string, TalkMoment>;
+  ask?: TalkAsk;
   visit?: TalkVisit;
   knockAgainAt?: Record<string, Date>;
   awaySince?: Record<string, Date>;
@@ -131,6 +136,7 @@ function toStored(value: {
     pickedUp: { ...(value.pickedUp ?? {}) },
     postures: { ...(value.postures ?? {}) },
     moments: { ...(value.moments ?? {}) },
+    ...(value.ask ? { ask: value.ask } : {}),
     ...(value.visit ? { visit: value.visit } : {}),
     knockAgainAt: { ...(value.knockAgainAt ?? {}) },
     awaySince: { ...(value.awaySince ?? {}) },
@@ -182,11 +188,12 @@ export class InMemoryTalkSessionsRepository implements TalkSessionsRepository {
   async playMoment(change: MomentChange): Promise<ActionOutcome | undefined> {
     const session = this.sessions.get(change.coupleId);
     if (!session) return undefined;
-    if (!session.recentActions.includes(change.moment.id)) {
+    if (!session.recentActions.includes(change.id)) {
       const next = nextMoments(session, change);
       if ('refused' in next) return { session: toStored(session), done: false, refused: next.refused };
       session.moments = next.moments;
-      this.count(session, change.moment.id);
+      if (next.ask) session.ask = next.ask;
+      this.count(session, change.id);
     }
     return { session: toStored(session), done: true };
   }
@@ -335,19 +342,19 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
   }
 
   async playMoment(change: MomentChange): Promise<ActionOutcome | undefined> {
-    const { coupleId, userId, moment } = change;
+    const { coupleId, userId, id } = change;
     assertFieldName(userId);
     for (let i = 0; i < VISIT_TRIES; i += 1) {
       const now = await this.model.findOne({ coupleId }).lean().exec();
       if (!now) return undefined;
       const session = toStored(now);
-      if (now.recentActions?.includes(moment.id)) return { session, done: true };
+      if (now.recentActions?.includes(id)) return { session, done: true };
       const next = nextMoments(session, change);
       if ('refused' in next) return { session, done: false, refused: next.refused };
       const changed = await this.model
         .findOneAndUpdate(
           { coupleId, version: now.version },
-          { $set: next, ...counted(moment.id) },
+          { $set: next, ...counted(id) },
           { new: true },
         )
         .lean()

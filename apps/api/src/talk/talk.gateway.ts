@@ -15,7 +15,7 @@ import { socketOptions } from '../messages/socket-origin';
 import { userRoom } from '../messages/socket-rooms';
 import { parseTalkAction, TalkActionInput } from './talk-actions';
 import { parseSetFeeling } from './talk-feelings';
-import { parsePlayMoment } from './talk-moments';
+import { parseAnswerMoment, parseAskMoment, parsePlayMoment } from './talk-moments';
 import { parseSetPosture } from './talk-postures';
 import { parsePickUpFlower } from './talk-flowers';
 import { TalkPresence, TalkPresenceService } from './talk-presence.service';
@@ -145,6 +145,28 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   ): Promise<ActionReply> {
     return this.act(client, this.momentLimit, parsePlayMoment(body), (userId, input) =>
       this.talk.playMoment(userId, input),
+    );
+  }
+
+  /** "Hug?": a Together moment waits for the other's yes before it plays on both phones. */
+  @SubscribeMessage('talk:moment:ask')
+  askMoment(
+    @ConnectedSocket() client: TalkSocket,
+    @MessageBody() body: unknown,
+  ): Promise<ActionReply> {
+    return this.act(client, this.momentLimit, parseAskMoment(body), (userId, input) =>
+      this.talk.askMoment(userId, input),
+    );
+  }
+
+  /** Accept or decline being asked; the asker may cancel. */
+  @SubscribeMessage('talk:moment:answer')
+  answerMoment(
+    @ConnectedSocket() client: TalkSocket,
+    @MessageBody() body: unknown,
+  ): Promise<ActionReply> {
+    return this.act(client, this.momentLimit, parseAnswerMoment(body), (userId, input) =>
+      this.talk.answerMoment(userId, input),
     );
   }
 

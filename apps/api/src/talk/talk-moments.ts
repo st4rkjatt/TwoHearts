@@ -1,6 +1,6 @@
 import { STAGE_ACTION_SECONDS, STAGE_TOGETHER_ACTIONS, StageActionId } from '../stage/stage-catalog.generated';
 import { parseTalkAction, TalkActionInput } from './talk-actions';
-import { parseVisitAction, toPublicVisit, type Visiting, type VisitRefusal } from './talk-visits';
+import { parseVisitAction, toPublicVisit, type VisitInput, type Visiting, type VisitRefusal } from './talk-visits';
 
 /**
  * A moment: one short action someone plays on their character (a smile, a wave, a dance). The last one per
@@ -19,6 +19,51 @@ export interface PublicTalkMoment {
   id: string;
   at: string;
 }
+
+/** How long asking for a Together moment waits for the other's answer. */
+export const ASK_MS = 20_000;
+/** How long after it was answered (or ran out) the asker's phone is still told how. */
+export const ASK_SHOWN_MS = 8000;
+
+/**
+ * Asking the other to do a Together moment (a hug, a dance, a pillow fight). Nothing plays until they say yes;
+ * then it plays on both phones as the asker's moment, under the ask's id. No answer within ASK_MS lets it go.
+ */
+export interface TalkAsk {
+  /** The asking action's id; the moment plays under it, so it can never play twice. */
+  id: string;
+  from: string;
+  action: StageActionId;
+  visitId: string;
+  at: Date;
+  ended?: { how: 'accepted' | 'declined' | 'cancelled'; at: Date };
+}
+
+export interface PublicTalkAsk {
+  id: string;
+  from: string;
+  action: StageActionId;
+  at: string;
+  /** When it runs out unanswered. */
+  until: string;
+  state: 'asking' | 'accepted' | 'declined' | 'cancelled' | 'expired';
+}
+
+export interface AskMomentInput extends VisitInput {
+  action: StageActionId;
+}
+
+export interface AnswerMomentInput extends VisitInput {
+  askId: string;
+  /** Accept or decline is the other's; cancel is the asker's. */
+  reply: 'accept' | 'decline' | 'cancel';
+}
+
+/** One change to what the two do: a moment, asking for a Together one, or answering that. */
+export type MomentStep =
+  | { play: TalkMoment }
+  | { ask: TalkMoment }
+  | { answer: { askId: string; reply: AnswerMomentInput['reply']; at: Date } };
 
 /** A moment a little late over the network still counts; one that ended earlier is over. */
 const LATE_MS = 1500;
@@ -49,6 +94,23 @@ const endedBy = (m: TalkMoment, moments: Record<string, TalkMoment>) =>
   m.action !== END_TOGETHER &&
   Object.values(moments).some((e) => e.action === END_TOGETHER && new Date(e.at).getTime() >= new Date(m.at).getTime());
 
+const ID = /^[A-Za-z0-9_-]{16,64}$/;
+
+export function parseAskMoment(value: unknown): AskMomentInput | undefined {
+  const what = (value as { action?: unknown } | null)?.action;
+  if (!isTalkMomentAction(what) || !paired(what) || what === END_TOGETHER) return undefined;
+  const visit = parseVisitAction(value);
+  return visit && { ...visit, action: what };
+}
+
+export function parseAnswerMoment(value: unknown): AnswerMomentInput | undefined {
+  const visit = parseVisitAction(value);
+  const { askId, reply } = (value ?? {}) as { askId?: unknown; reply?: unknown };
+  if (!visit || typeof askId !== 'string' || !ID.test(askId)) return undefined;
+  if (reply !== 'accept' && reply !== 'decline' && reply !== 'cancel') return undefined;
+  return { ...visit, askId, reply };
+}
+
 export function parsePlayMoment(value: unknown): PlayMomentInput | undefined {
   const what = (value as { action?: unknown } | null)?.action;
   if (!isTalkMomentAction(what)) return undefined;
@@ -59,9 +121,71 @@ export function parsePlayMoment(value: unknown): PlayMomentInput | undefined {
 /** A physical interaction owns both actors until it completes or the visit ends. The
  * repository commits this decision against the same session version it was based on. */
 export function nextMoments(
+  session: Visiting & { moments: Record<string, TalkMoment>; ask?: TalkAsk },
+  { userId, step, visitId }: { userId: string; step: MomentStep; visitId?: string },
+): { moments: Record<string, TalkMoment>; ask?: TalkAsk } | { refused: VisitRefusal } {
+  if ('play' in step) return played(session, userId, step.play, visitId);
+  const at = 'ask' in step ? step.ask.at : step.answer.at;
+  const visit = toPublicVisit(session.visit, at, session.awaySince);
+  const together = visit?.state === 'together' && visit.id === visitId;
+  const busy = Object.values(session.moments).some(
+    (m) => paired(m.action) && playing(m, at) && !endedBy(m, session.moments),
+  );
+  const ask = session.ask;
+  if ('ask' in step) {
+    if (!together) return { refused: 'VISIT_GONE' };
+    // One thing together at a time, asked or playing.
+    if (busy || (ask && askState(ask, at) === 'asking')) return { refused: 'VISIT_BUSY' };
+    const { action, id } = step.ask;
+    return { moments: session.moments, ask: { id, from: userId, action, visitId: visitId!, at } };
+  }
+  const { askId, reply } = step.answer;
+  if (!ask || ask.id !== askId || ask.visitId !== visitId || ask.ended) return { refused: 'VISIT_GONE' };
+  // Only the other answers; only the asker takes it back.
+  if ((ask.from === userId) !== (reply === 'cancel')) return { refused: 'VISIT_GONE' };
+  if (askState(ask, at) === 'expired') return { refused: 'VISIT_EXPIRED' };
+  if (reply !== 'accept') {
+    return { moments: session.moments, ask: { ...ask, ended: { how: reply === 'cancel' ? 'cancelled' : 'declined', at } } };
+  }
+  if (!together) return { refused: 'VISIT_GONE' };
+  if (busy) return { refused: 'VISIT_BUSY' };
+  // The asker's moment from now on both phones; like any joint performance it replaces both solo moments.
+  return {
+    moments: { [ask.from]: { action: ask.action, id: ask.id, at } },
+    ask: { ...ask, ended: { how: 'accepted', at } },
+  };
+}
+
+function askState(ask: TalkAsk, now: Date): PublicTalkAsk['state'] {
+  if (ask.ended) return ask.ended.how;
+  return now.getTime() - new Date(ask.at).getTime() < ASK_MS ? 'asking' : 'expired';
+}
+
+/** The ask in the visit they are together in: while it waits, and for a little after it was answered. */
+export function toPublicAsk(ask: TalkAsk | undefined, now: Date, visitId: string | undefined): PublicTalkAsk | undefined {
+  if (!ask || !visitId || ask.visitId !== visitId) return undefined;
+  const at = new Date(ask.at).getTime();
+  const state = askState(ask, now);
+  const over = ask.ended ? new Date(ask.ended.at).getTime() : at + ASK_MS;
+  if (state !== 'asking' && now.getTime() - over > ASK_SHOWN_MS) return undefined;
+  return {
+    id: ask.id,
+    from: ask.from,
+    action: ask.action,
+    at: new Date(at).toISOString(),
+    until: new Date(at + ASK_MS).toISOString(),
+    state,
+  };
+}
+
+function played(
   session: Visiting & { moments: Record<string, TalkMoment> },
-  { userId, moment, visitId }: { userId: string; moment: TalkMoment; visitId?: string },
+  userId: string,
+  moment: TalkMoment,
+  visitId?: string,
 ): { moments: Record<string, TalkMoment> } | { refused: VisitRefusal } {
+  // Done together only when the other said yes (talk:moment:ask); ending one early needs no asking.
+  if (paired(moment.action) && moment.action !== END_TOGETHER) return { refused: 'ASK_FIRST' };
   const visit = toPublicVisit(session.visit, moment.at, session.awaySince);
   const together = visit?.state === 'together';
   // Ending one early also outlasts "End moment": they may still be getting up from the sofa then.

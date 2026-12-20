@@ -2,7 +2,7 @@ import { InMemoryCouplesRepository } from '../couples/couples.repository';
 import { CouplesService } from '../couples/couples.service';
 import { InMemoryUsersRepository } from '../users/users.repository';
 import { UsersService } from '../users/users.service';
-import { END_TOGETHER, PAIRED_MOMENTS, parsePlayMoment } from './talk-moments';
+import { ASK_MS, ASK_SHOWN_MS, END_TOGETHER, PAIRED_MOMENTS, parsePlayMoment } from './talk-moments';
 import { ENTER_MS } from './talk-visits';
 import { STAGE_ACTION_SECONDS } from '../stage/stage-catalog.generated';
 import { TalkPresenceService } from './talk-presence.service';
@@ -49,7 +49,37 @@ async function build() {
       action: what,
       ...over,
     });
-  return { talk, aman, priya, couple, play, sent };
+  const ask = (userId: string, what: unknown, over: object = {}) =>
+    gateway.askMoment({ data: { userId } } as never, {
+      clientActionId: action(),
+      coupleId: couple.id,
+      action: what,
+      ...over,
+    });
+  const answer = (userId: string, askId: string, reply: string, over: object = {}) =>
+    gateway.answerMoment({ data: { userId } } as never, {
+      clientActionId: action(),
+      coupleId: couple.id,
+      askId,
+      reply,
+      ...over,
+    });
+  /** Asked by one and accepted by the other: plays on both phones. */
+  const together = async (from: string, to: string, what: string, visitId: string) => {
+    const askId = action();
+    const asked = await ask(from, what, { clientActionId: askId, visitId });
+    if (!asked.ok) return asked;
+    return answer(to, askId, 'accept', { visitId });
+  };
+  /** Aman knocks, Priya lets him in, and he has walked in. */
+  const visit = async () => {
+    const visitId = action();
+    await talk.knock(aman.id, { coupleId: couple.id, clientActionId: visitId });
+    await talk.respond(priya.id, { coupleId: couple.id, clientActionId: action(), visitId, accept: true });
+    jest.advanceTimersByTime(ENTER_MS);
+    return visitId;
+  };
+  return { talk, aman, priya, couple, play, ask, answer, together, visit, sent };
 }
 
 describe('a moment in Talk', () => {
@@ -71,25 +101,35 @@ describe('a moment in Talk', () => {
     const coupleId = t.couple.id;
     const visitId = action();
     const request = { clientActionId: action(), visitId };
-    expect(await t.play(t.priya.id, what)).toMatchObject({ ok: false, code: 'BAD_REQUEST' });
-    expect(await t.play(t.priya.id, what, request)).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+    expect(await t.ask(t.priya.id, what)).toMatchObject({ ok: false, code: 'BAD_REQUEST' });
+    expect(await t.ask(t.priya.id, what, request)).toMatchObject({ ok: false, code: 'VISIT_GONE' });
     await t.talk.knock(t.aman.id, { coupleId, clientActionId: visitId });
     await t.talk.respond(t.priya.id, { coupleId, clientActionId: action(), visitId, accept: true });
     jest.advanceTimersByTime(ENTER_MS - 1);
-    expect(await t.play(t.priya.id, what, request)).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+    expect(await t.ask(t.priya.id, what, request)).toMatchObject({ ok: false, code: 'VISIT_GONE' });
     jest.advanceTimersByTime(1);
-    expect(await t.play(t.priya.id, what, { visitId: action() })).toMatchObject({ ok: false, code: 'VISIT_GONE' });
-    const played = await t.play(t.priya.id, what, request);
+    expect(await t.ask(t.priya.id, what, { visitId: action() })).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+    // Never straight away: it is asked for, and plays once the other says yes.
+    expect(await t.play(t.priya.id, what, request)).toMatchObject({ ok: false, code: 'ASK_FIRST' });
+    expect(await t.ask(t.priya.id, what, request)).toMatchObject({ ok: true });
+    expect(t.sent[0]!.payload.moments).toBeUndefined();
+    expect(t.sent[0]!.payload.ask).toMatchObject({ id: request.clientActionId, from: t.priya.id, action: what, state: 'asking' });
+    t.sent.length = 0;
+    const yes = { clientActionId: action(), visitId };
+    const played = await t.answer(t.aman.id, request.clientActionId, 'accept', yes);
     expect(played).toMatchObject({ ok: true });
     expect(t.sent).toHaveLength(2);
     expect(t.sent[0]!.payload.moments?.[t.priya.id]).toMatchObject({ action: what, id: request.clientActionId });
+    expect(t.sent[0]!.payload.ask).toMatchObject({ state: 'accepted' });
     expect(t.sent[1]!.payload).toEqual(t.sent[0]!.payload);
-    expect(await t.play(t.priya.id, what, request)).toEqual(played);
-    expect(await t.play(t.aman.id, 'hug', { visitId })).toMatchObject({ ok: false, code: 'VISIT_BUSY' });
+    expect(await t.answer(t.aman.id, request.clientActionId, 'accept', yes)).toEqual(played);
+    expect(await t.ask(t.aman.id, 'hug', { visitId })).toMatchObject({ ok: false, code: 'VISIT_BUSY' });
     expect(await t.play(t.aman.id, 'dance')).toMatchObject({ ok: false, code: 'VISIT_BUSY' });
     await t.talk.leaveVisit(t.priya.id, { coupleId, clientActionId: action(), visitId });
-    expect((await t.talk.getSession(auth(t.aman.id))).moments).toBeUndefined();
-    expect(await t.play(t.priya.id, what, { visitId })).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+    const after = await t.talk.getSession(auth(t.aman.id));
+    expect(after.moments).toBeUndefined();
+    expect(after.ask).toBeUndefined();
+    expect(await t.ask(t.priya.id, what, { visitId })).toMatchObject({ ok: false, code: 'VISIT_GONE' });
   });
 
   it('has every Together moment of the stage, all inside a visit', () => {
@@ -109,9 +149,9 @@ describe('a moment in Talk', () => {
     // Nothing to end yet: fine, and nothing changes.
     expect(await t.play(t.aman.id, END_TOGETHER, { visitId })).toMatchObject({ ok: true });
     expect((await t.talk.getSession(auth(t.aman.id))).moments).toBeUndefined();
-    expect(await t.play(t.priya.id, 'cuddle', { visitId })).toMatchObject({ ok: true });
+    expect(await t.together(t.priya.id, t.aman.id, 'cuddle', visitId)).toMatchObject({ ok: true });
     jest.advanceTimersByTime(6000);
-    expect(await t.play(t.aman.id, 'hug', { visitId })).toMatchObject({ ok: false, code: 'VISIT_BUSY' });
+    expect(await t.ask(t.aman.id, 'hug', { visitId })).toMatchObject({ ok: false, code: 'VISIT_BUSY' });
     expect(await t.play(t.aman.id, END_TOGETHER, { visitId: action() })).toMatchObject({ ok: false, code: 'VISIT_GONE' });
     expect(await t.play(t.aman.id, END_TOGETHER, { visitId })).toMatchObject({ ok: true });
     // A phone that looks now sees it ended, not the cuddle to play again.
@@ -119,9 +159,66 @@ describe('a moment in Talk', () => {
     expect(moments?.[t.aman.id]).toMatchObject({ action: END_TOGETHER });
     expect(moments?.[t.priya.id]).toBeUndefined();
     // They are still letting go / getting up for the end's seconds.
-    expect(await t.play(t.aman.id, 'hug', { visitId })).toMatchObject({ ok: false, code: 'VISIT_BUSY' });
+    expect(await t.ask(t.aman.id, 'hug', { visitId })).toMatchObject({ ok: false, code: 'VISIT_BUSY' });
     jest.advanceTimersByTime(STAGE_ACTION_SECONDS[END_TOGETHER] * 1000);
-    expect(await t.play(t.aman.id, 'hug', { visitId })).toMatchObject({ ok: true });
+    expect(await t.together(t.aman.id, t.priya.id, 'hug', visitId)).toMatchObject({ ok: true });
+  });
+
+  it('plays nothing on a no; the asker may ask again', async () => {
+    const t = await build();
+    const visitId = await t.visit();
+    const askId = action();
+    await t.ask(t.aman.id, 'couple_dance', { clientActionId: askId, visitId });
+    // The asker cannot say yes for the other, nor the other take it back.
+    expect(await t.answer(t.aman.id, askId, 'accept', { visitId })).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+    expect(await t.answer(t.priya.id, askId, 'cancel', { visitId })).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+    // Only one thing asked at a time.
+    expect(await t.ask(t.priya.id, 'hug', { visitId })).toMatchObject({ ok: false, code: 'VISIT_BUSY' });
+    expect(await t.answer(t.priya.id, askId, 'decline', { visitId })).toMatchObject({ ok: true });
+    const seen = await t.talk.getSession(auth(t.aman.id));
+    expect(seen.moments).toBeUndefined();
+    expect(seen.ask).toMatchObject({ id: askId, state: 'declined' });
+    // Too late to change one's mind; a new ask is fine.
+    expect(await t.answer(t.priya.id, askId, 'accept', { visitId })).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+    // Dancing alone needs nobody's yes, and the partner watches it.
+    expect(await t.play(t.aman.id, 'dance')).toMatchObject({ ok: true });
+    expect(await t.together(t.aman.id, t.priya.id, 'couple_dance', visitId)).toMatchObject({ ok: true });
+  });
+
+  it('lets the asker take it back', async () => {
+    const t = await build();
+    const visitId = await t.visit();
+    const askId = action();
+    await t.ask(t.priya.id, 'pillow_fight', { clientActionId: askId, visitId });
+    expect(await t.answer(t.priya.id, askId, 'cancel', { visitId })).toMatchObject({ ok: true });
+    expect((await t.talk.getSession(auth(t.aman.id))).ask).toMatchObject({ state: 'cancelled' });
+    expect(await t.answer(t.aman.id, askId, 'accept', { visitId })).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+  });
+
+  it('runs out unanswered, and is then let go', async () => {
+    const t = await build();
+    const visitId = await t.visit();
+    const askId = action();
+    await t.ask(t.aman.id, 'hug', { clientActionId: askId, visitId });
+    jest.advanceTimersByTime(ASK_MS - 1);
+    expect((await t.talk.getSession(auth(t.priya.id))).ask).toMatchObject({ state: 'asking' });
+    jest.advanceTimersByTime(1);
+    expect((await t.talk.getSession(auth(t.priya.id))).ask).toMatchObject({ state: 'expired' });
+    expect(await t.answer(t.priya.id, askId, 'accept', { visitId })).toMatchObject({ ok: false, code: 'VISIT_EXPIRED' });
+    // Asking again is fine at once.
+    expect(await t.together(t.aman.id, t.priya.id, 'hug', visitId)).toMatchObject({ ok: true });
+    jest.advanceTimersByTime(ASK_SHOWN_MS + 1);
+    expect((await t.talk.getSession(auth(t.priya.id))).ask).toBeUndefined();
+  });
+
+  it('asks only for Together moments, inside a visit', async () => {
+    const t = await build();
+    const visitId = await t.visit();
+    expect(await t.ask(t.aman.id, 'dance', { visitId })).toMatchObject({ ok: false, code: 'BAD_REQUEST' });
+    expect(await t.ask(t.aman.id, END_TOGETHER, { visitId })).toMatchObject({ ok: false, code: 'BAD_REQUEST' });
+    expect(await t.ask(t.aman.id, 'hug')).toMatchObject({ ok: false, code: 'BAD_REQUEST' });
+    expect(await t.ask(t.aman.id, 'hug', { visitId: action() })).toMatchObject({ ok: false, code: 'VISIT_GONE' });
+    expect(await t.answer(t.priya.id, 'x', 'accept', { visitId })).toMatchObject({ ok: false, code: 'BAD_REQUEST' });
   });
 
   it('reaches both phones with when it started', async () => {

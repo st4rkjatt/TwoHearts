@@ -3,7 +3,7 @@ import { HydratedDocument } from 'mongoose';
 
 import type { TalkFeeling } from './talk-feelings';
 import type { PickedUpFlower, TalkFlower } from './talk-flowers';
-import type { TalkMoment } from './talk-moments';
+import type { TalkAsk, TalkMoment } from './talk-moments';
 import type { TalkPosture } from './talk-postures';
 import type { TalkVisit } from './talk-visits';
 
@@ -34,6 +34,10 @@ export class TalkSession {
   /** The last moment each person played (a smile, a wave), by user id. */
   @Prop({ type: Object, default: {} })
   moments?: Record<string, TalkMoment>;
+
+  /** The last time someone asked for a Together moment, answered or not. */
+  @Prop({ type: Object })
+  ask?: TalkAsk;
 
   /** The last rose each person picked up, by user id. */
   @Prop({ type: Object, default: {} })

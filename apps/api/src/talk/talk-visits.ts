@@ -58,7 +58,8 @@ export function leftByItself(
   return away.length ? new Date(Math.min(...away) + AWAY_MS) : undefined;
 }
 
-export type VisitRefusal = 'VISIT_BUSY' | 'VISIT_TOO_SOON' | 'VISIT_EXPIRED' | 'VISIT_GONE';
+/** ASK_FIRST: a Together moment is asked for (talk:moment:ask), and plays once the other says yes. */
+export type VisitRefusal = 'VISIT_BUSY' | 'VISIT_TOO_SOON' | 'VISIT_EXPIRED' | 'VISIT_GONE' | 'ASK_FIRST';
 
 /** What an action does to a visit. `done`: it was so already. */
 export type VisitStep = { to: Visiting } | { done: true } | { refused: VisitRefusal };

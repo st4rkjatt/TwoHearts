@@ -72,6 +72,7 @@ export const STAGE_ACTION_SECONDS = {
   head_massage: 11,
   couple_dance: 12,
   shared_laugh: 6,
+  pillow_fight: 17,
   emotional_hug: 10,
   reunion_hug: 7,
   relax_together: 24,
@@ -96,8 +97,9 @@ export const STAGE_TOGETHER: Partial<Record<StageActionId, 'near' | 'facing' | '
   head_massage: 'near',
   couple_dance: 'near',
   shared_laugh: 'near',
+  pillow_fight: 'near',
   emotional_hug: 'near',
   reunion_hug: 'near',
   relax_together: 'sofa',
 };
-export const STAGE_TOGETHER_ACTIONS: readonly StageActionId[] = ['hold_hands', 'hug', 'handshake', 'sit_together', 'shoulder_rest', 'forehead_touch', 'cheek_kiss', 'cuddle', 'eye_contact', 'head_pat', 'shoulder_massage', 'emotional_comfort', 'head_massage', 'couple_dance', 'shared_laugh', 'emotional_hug', 'reunion_hug', 'relax_together'];
+export const STAGE_TOGETHER_ACTIONS: readonly StageActionId[] = ['hold_hands', 'hug', 'handshake', 'sit_together', 'shoulder_rest', 'forehead_touch', 'cheek_kiss', 'cuddle', 'eye_contact', 'head_pat', 'shoulder_massage', 'emotional_comfort', 'head_massage', 'couple_dance', 'shared_laugh', 'pillow_fight', 'emotional_hug', 'reunion_hug', 'relax_together'];
