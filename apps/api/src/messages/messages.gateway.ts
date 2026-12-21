@@ -47,17 +47,35 @@ type AuthenticatedSocket = Socket & {
     presenceSocketId?: string;
     activeDrawingStreamId?: string;
     activeDrawingCoupleId?: string;
+    drawingProtocol?: 1 | 2;
+    drawingRepairWindow?: { until: number; count: number };
     activeArenaCoupleId?: string;
     drawingQueue?: Promise<unknown>;
   };
 };
 type DrawingLiveMessage = {
   streamId?: unknown;
+  protocol?: unknown;
   strokeIndex?: unknown;
   sequence?: unknown;
+  offset?: unknown;
+  pointCount?: unknown;
   stroke?: unknown;
   points?: unknown;
 };
+
+type DrawingOperation = 'start' | 'append' | 'end' | 'reset' | 'remove' | 'sync';
+const MAX_LIVE_STROKE_POINTS = 100_000;
+const MAX_REPAIRS_PER_SECOND = 12;
+
+function pointCount(value: unknown, minimum: number): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= minimum &&
+    value <= MAX_LIVE_STROKE_POINTS
+  );
+}
 
 function validPoints(value: unknown): value is Array<{ x: number; y: number }> {
   return (
@@ -220,26 +238,36 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     if (!userId) return { ok: false };
     const streamId = typeof message?.streamId === 'string' ? message.streamId : '';
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(streamId)) return { ok: false };
+    const protocol = message.protocol === undefined ? 1 : message.protocol;
+    if (protocol !== 1 && protocol !== 2) return { ok: false };
     const couple = await this.couplesService.getMyCouple({ id: userId, email: '' });
     if (!couple || couple.status !== 'connected' || couple.memberCount !== 2) {
       return { ok: false };
     }
     const room = this.drawingRoom(couple.id);
     const previousStreamId = client.data.activeDrawingStreamId;
-    if (previousStreamId && previousStreamId !== streamId) {
-      client.to(room).emit('drawing:partner:left', { userId, streamId: previousStreamId });
-    }
+    const previousCoupleId = client.data.activeDrawingCoupleId;
     if (!(await this.enterRooms(client, userId, couple.id, [room, this.room(couple.id)]))) {
       return { ok: false };
     }
+    if (!client.rooms.has(room)) return { ok: false };
+    if (previousStreamId && previousStreamId !== streamId && previousCoupleId === couple.id) {
+      client.to(room).emit('drawing:partner:left', { userId, streamId: previousStreamId });
+    }
     client.data.activeDrawingStreamId = streamId;
     client.data.activeDrawingCoupleId = couple.id;
-    client.to(room).emit('drawing:sync-request', { requesterUserId: userId });
-    const activeUserIds = await this.emitDrawingPresence(couple.id, userId, client);
+    client.data.drawingProtocol = protocol;
+    client.to(room).emit('drawing:sync-request', {
+      requesterUserId: userId,
+      ...(protocol === 2 ? { requesterStreamId: streamId } : {}),
+    });
+    const presence = await this.emitDrawingPresence(couple.id, client);
+    if (!client.rooms.has(room) || client.data.activeDrawingStreamId !== streamId)
+      return { ok: false };
     return {
       ok: true,
-      partnerOnline: activeUserIds.some((id) => id !== userId),
-      activeUserIds,
+      partnerOnline: presence.activeUserIds.some((id) => id !== userId),
+      ...presence,
     };
   }
 
@@ -263,14 +291,15 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     ) {
       return { ok: true };
     }
-    const couple = await this.couplesService.getMyCouple({ id: userId, email: '' });
-    const fallbackCoupleId = client.data.activeDrawingCoupleId;
-    const coupleId = couple?.id ?? fallbackCoupleId;
+    // A stale leave after pairing again must never address the new partner.
+    const coupleId = client.data.activeDrawingCoupleId;
     const streamId = client.data.activeDrawingStreamId;
     client.data.activeDrawingStreamId = undefined;
     client.data.activeDrawingCoupleId = undefined;
+    client.data.drawingProtocol = undefined;
     if (coupleId) {
       const room = this.drawingRoom(coupleId);
+      if (!client.rooms.has(room)) return { ok: true };
       if (streamId) client.to(room).emit('drawing:partner:left', { userId, streamId });
       await client.leave(room);
       await this.emitDrawingPresence(coupleId);
@@ -285,6 +314,7 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     const arenaCoupleId = client.data.activeArenaCoupleId;
     client.data.activeDrawingStreamId = undefined;
     client.data.activeDrawingCoupleId = undefined;
+    client.data.drawingProtocol = undefined;
     client.data.activeArenaCoupleId = undefined;
     if (userId) {
       const transitionedOffline = this.unregisterSocketPresence(client, userId);
@@ -455,6 +485,22 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     return this.broadcastLiveDrawing(client, 'drawing:live:reset', message, 'reset');
   }
 
+  @SubscribeMessage('drawing:stroke:remove')
+  removeLiveStroke(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() message: DrawingLiveMessage,
+  ) {
+    return this.broadcastLiveDrawing(client, 'drawing:live:remove', message, 'remove');
+  }
+
+  @SubscribeMessage('drawing:sync')
+  requestDrawingSync(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() message: DrawingLiveMessage,
+  ) {
+    return this.broadcastLiveDrawing(client, 'drawing:sync-request', message, 'sync');
+  }
+
   /** Ends everything live between two people. Each phone is told on its own sockets. */
   closeCouple(coupleId: string, memberIds: string[]): void {
     this.arenaLastActions.delete(coupleId);
@@ -499,14 +545,14 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     this.server?.to(this.room(coupleId)).emit('drawing:deleted', { id: drawingId });
   }
 
-  private async emitDrawingPresence(
-    coupleId: string,
-    joiningUserId?: string,
-    joiningClient?: AuthenticatedSocket,
-  ): Promise<string[]> {
+  private async emitDrawingPresence(coupleId: string, joiningClient?: AuthenticatedSocket) {
     const activeUsers = new Set<string>();
     if (this.server) {
       const sockets = await this.server.in(this.drawingRoom(coupleId)).fetchSockets();
+      // Check every phone, including a second device belonging to the same partner.
+      // If a join isn't visible to the adapter yet, keep the legacy replay path.
+      let canPatch = sockets.length > 0;
+      let sawJoining = !joiningClient;
       for (const sock of sockets) {
         if (
           typeof sock.data.userId === 'string' &&
@@ -514,19 +560,22 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
           sock.data.activeDrawingCoupleId === coupleId
         ) {
           activeUsers.add(sock.data.userId);
-        }
+          if (sock.data.drawingProtocol !== 2) canPatch = false;
+          if (sock.id === joiningClient?.id) sawJoining = true;
+        } else canPatch = false;
       }
-      if (joiningUserId && joiningClient?.data.activeDrawingStreamId) {
-        activeUsers.add(joiningUserId);
+      if (joiningClient?.data.userId && joiningClient.data.activeDrawingStreamId) {
+        activeUsers.add(joiningClient.data.userId);
       }
-      const activeUserIds = [...activeUsers];
-      const payload = { coupleId, activeUserIds };
-      this.server.to(this.room(coupleId)).emit('drawing:presence', payload);
-      this.server.to(this.drawingRoom(coupleId)).emit('drawing:presence', payload);
-      return activeUserIds;
+      const presence = {
+        activeUserIds: [...activeUsers],
+        ...(canPatch && sawJoining ? { canPatch: true } : {}),
+      };
+      // Drawing participants always join the couple room as well as the drawing room.
+      this.server.to(this.room(coupleId)).emit('drawing:presence', { coupleId, ...presence });
+      return presence;
     }
-    if (joiningUserId) activeUsers.add(joiningUserId);
-    return [...activeUsers];
+    return { activeUserIds: joiningClient?.data.userId ? [joiningClient.data.userId] : [] };
   }
 
   broadcastNotification(userId: string, payload: unknown): void {
@@ -626,32 +675,38 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     client: AuthenticatedSocket,
     event: string,
     message: DrawingLiveMessage,
-    kind: 'start' | 'append' | 'end' | 'reset',
+    kind: DrawingOperation,
   ): Promise<{ ok: boolean }> {
     return this.inDrawingOrder(client, () =>
       this.performLiveDrawingBroadcast(client, event, message, kind),
     );
   }
 
-  /** Each step looks up the couple first, so without this a join could overtake a leave. */
-  private inDrawingOrder<T>(client: AuthenticatedSocket, step: () => Promise<T>): Promise<T> {
+  /** Keep strokes behind any pending async join and ahead of a subsequent leave. */
+  private inDrawingOrder<T>(client: AuthenticatedSocket, step: () => T | Promise<T>): Promise<T> {
     const previous = client.data.drawingQueue ?? Promise.resolve();
     const task = previous.catch(() => undefined).then(step);
     client.data.drawingQueue = task;
     return task;
   }
 
-  private async performLiveDrawingBroadcast(
+  private performLiveDrawingBroadcast(
     client: AuthenticatedSocket,
     event: string,
     message: DrawingLiveMessage,
-    kind: 'start' | 'append' | 'end' | 'reset',
+    kind: DrawingOperation,
   ) {
     const userId = client.data.userId;
-    if (!userId) return { ok: false };
-    const streamId = typeof message.streamId === 'string' ? message.streamId : '';
+    const coupleId = client.data.activeDrawingCoupleId;
+    const streamId = client.data.activeDrawingStreamId;
+    if (!userId || !coupleId || !streamId || message?.streamId !== streamId) return { ok: false };
+    // enterRooms rechecks membership before binding this socket. closeCouple evicts
+    // both phones on unpair. Check the room at dequeue time, without a DB read per point batch.
+    const room = this.drawingRoom(coupleId);
+    if (!client.rooms.has(room)) return { ok: false };
+    if ((kind === 'remove' || kind === 'sync') && client.data.drawingProtocol !== 2)
+      return { ok: false };
     const strokeIndex = message.strokeIndex;
-    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(streamId)) return { ok: false };
     if (
       kind !== 'reset' &&
       (!Number.isInteger(strokeIndex) || Number(strokeIndex) < 0 || Number(strokeIndex) > 500)
@@ -668,6 +723,7 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
         typeof value.color !== 'string' ||
         !/^#[0-9a-fA-F]{6,8}$/.test(value.color) ||
         typeof value.width !== 'number' ||
+        !Number.isFinite(value.width) ||
         value.width < 1 ||
         value.width > 32 ||
         !validPoints(value.points) ||
@@ -690,7 +746,8 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
       };
     } else if (kind === 'append') {
       if (
-        !Number.isInteger(message.sequence) ||
+        !Number.isSafeInteger(message.sequence) ||
+        Number(message.sequence) < 0 ||
         !validPoints(message.points) ||
         message.points.length < 1 ||
         message.points.length > 40
@@ -698,14 +755,35 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
         return { ok: false };
       }
       clean = { ...clean, strokeIndex, sequence: message.sequence, points: message.points };
+      if (message.offset !== undefined) {
+        if (
+          !pointCount(message.offset, 0) ||
+          message.offset + message.points.length > MAX_LIVE_STROKE_POINTS
+        )
+          return { ok: false };
+        clean.offset = message.offset;
+      }
     } else if (kind === 'end') {
       clean = { ...clean, strokeIndex };
+      if (message.pointCount !== undefined) {
+        if (!pointCount(message.pointCount, 1)) return { ok: false };
+        clean.pointCount = message.pointCount;
+      }
+    } else if (kind === 'remove') {
+      clean = { ...clean, strokeIndex };
+    } else if (kind === 'sync') {
+      // A request can elicit a whole stroke. Bound replays even if the peer keeps
+      // reporting gaps, and never allow the client to choose a different room.
+      const now = Date.now();
+      let window = client.data.drawingRepairWindow;
+      if (!window || now >= window.until) {
+        window = { until: now + 1000, count: 0 };
+        client.data.drawingRepairWindow = window;
+      }
+      if (window.count >= MAX_REPAIRS_PER_SECOND) return { ok: false };
+      window.count++;
+      clean = { requesterUserId: userId, requesterStreamId: streamId, strokeIndex };
     }
-    const couple = await this.couplesService.getMyCouple({ id: userId, email: '' });
-    if (!couple || couple.status !== 'connected' || couple.memberCount !== 2) return { ok: false };
-    const room = this.drawingRoom(couple.id);
-    if (!client.rooms.has(room) || client.data.activeDrawingStreamId !== streamId)
-      return { ok: false };
     client.to(room).emit(event, clean);
     return { ok: true };
   }

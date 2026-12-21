@@ -249,6 +249,56 @@ describe('every route', () => {
 });
 
 describe('sockets', () => {
+  it('keeps stroke repairs and undo inside the joined pair, and ends them on unpair', async () => {
+    const [a, b, c, d] = await Promise.all(['Asha', 'Bina', 'Chetan', 'Dev'].map(signUp));
+    await pair(a!, b!);
+    await pair(c!, d!);
+    const left = await Phone.connect(a!.token);
+    const right = await Phone.connect(b!.token);
+    const other = await Phone.connect(c!.token);
+    try {
+      const join = (phone: Phone, streamId: string) =>
+        phone.ask('drawing:join', { streamId, protocol: 2 });
+      await join(other, 'other');
+      await join(left, 'left');
+      expect(await join(right, 'right')).toMatchObject({
+        ok: true,
+        partnerOnline: true,
+        canPatch: true,
+      });
+      const first = { streamId: 'left', strokeIndex: 0 };
+      const second = { streamId: 'right', strokeIndex: 0 };
+      await left.ask('drawing:stroke:start', stroke('left'));
+      await left.ask('drawing:stroke:append', {
+        ...first,
+        sequence: 1,
+        offset: 1,
+        points: [{ x: 0.22, y: 0.36 }],
+      });
+      await left.ask('drawing:stroke:end', { ...first, pointCount: 2 });
+      await right.ask('drawing:sync', second);
+      await left.ask('drawing:stroke:remove', first);
+      await settle();
+      expect(right.events().filter((event) => event.startsWith('drawing:live:'))).toEqual([
+        'drawing:live:start',
+        'drawing:live:append',
+        'drawing:live:end',
+        'drawing:live:remove',
+      ]);
+      expect(left.heard).toContainEqual({
+        event: 'drawing:sync-request',
+        payload: { requesterUserId: b!.id, requesterStreamId: 'right', strokeIndex: 0 },
+      });
+      expect(other.events()).not.toContain('drawing:sync-request');
+      expect(other.events().some((event) => event.startsWith('drawing:live:'))).toBe(false);
+      await call('delete', '/couples/me', a!.token);
+      expect(await left.ask('drawing:stroke:remove', first)).toEqual({ ok: false });
+      expect(await right.ask('drawing:sync', second)).toEqual({ ok: false });
+    } finally {
+      [left, right, other].forEach((phone) => phone.close());
+    }
+  });
+
   it('do not open without a login, or with a refresh token', async () => {
     await expect(Phone.connect()).rejects.toThrow('Unauthorized');
     const person = await signUp('Socket');

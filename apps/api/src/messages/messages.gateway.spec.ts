@@ -206,8 +206,8 @@ describe('MessagesGateway', () => {
     expect(couple.status).toBe('connected');
   });
 
-  it('preserves FIFO emit order when rapid drawing events resolve out of order', async () => {
-    const delays = [30, 1, 15];
+  it('preserves FIFO emit order when rapid drawing events follow a slow join', async () => {
+    const delays = [30, 1];
     const couples = {
       getMyCouple: jest.fn().mockImplementation(
         () =>
@@ -222,11 +222,12 @@ describe('MessagesGateway', () => {
     } as unknown as CouplesService;
     const gateway = new MessagesGateway({} as JwtService, couples);
     const emitted: string[] = [];
+    const rooms = new Set(['socket-a']);
     const socket = {
       id: 'socket-a',
       data: { userId: 'user-a' },
-      rooms: new Set(['socket-a', 'couple:couple-1:drawing']),
-      join: jest.fn(),
+      rooms,
+      join: jest.fn(async (room: string) => void rooms.add(room)),
       to: jest.fn(() => ({
         emit: jest.fn((event: string) => {
           emitted.push(event);
@@ -235,9 +236,9 @@ describe('MessagesGateway', () => {
     } as unknown as Socket & {
       data: { userId?: string; activeDrawingStreamId?: string };
     };
-    socket.data.activeDrawingStreamId = 'stream-1';
 
     await Promise.all([
+      gateway.joinDrawing(socket, { streamId: 'stream-1' }),
       gateway.resetLiveDrawing(socket, { streamId: 'stream-1' }),
       gateway.startLiveStroke(socket, {
         streamId: 'stream-1',
@@ -252,7 +253,13 @@ describe('MessagesGateway', () => {
       }),
     ]);
 
-    expect(emitted).toEqual(['drawing:live:reset', 'drawing:live:start', 'drawing:live:append']);
+    expect(emitted).toEqual([
+      'drawing:sync-request',
+      'drawing:live:reset',
+      'drawing:live:start',
+      'drawing:live:append',
+    ]);
+    expect(couples.getMyCouple).toHaveBeenCalledTimes(2);
   });
 
   it('supports Grumpy Arena join_arena, pillow/paper-plane actions, and Make Up resolution', async () => {
