@@ -93,3 +93,5 @@ export const STAGE_TOGETHER: Partial<Record<StageActionId, 'near' | 'facing' | '
   relax_together: 'sofa',
 };
 export const STAGE_TOGETHER_ACTIONS: readonly StageActionId[] = ['hold_hands', 'hug', 'handshake', 'sit_together', 'shoulder_rest', 'forehead_touch', 'cheek_kiss', 'cuddle', 'eye_contact', 'head_pat', 'shoulder_massage', 'emotional_comfort', 'head_massage', 'couple_dance', 'shared_laugh', 'pillow_fight', 'emotional_hug', 'reunion_hug', 'relax_together'];
+/** Of those, the ones that go on until one of the two ends them (end_together) or the visit ends. */
+export const STAGE_HOLD_ACTIONS: readonly StageActionId[] = ['hug'];

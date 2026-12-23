@@ -1,6 +1,13 @@
-import { STAGE_ACTION_SECONDS, STAGE_TOGETHER_ACTIONS, StageActionId } from '../stage/stage-catalog.generated';
+import { STAGE_ACTION_SECONDS, STAGE_HOLD_ACTIONS, STAGE_TOGETHER_ACTIONS, StageActionId } from '../stage/stage-catalog.generated';
 import { parseTalkAction, TalkActionInput } from './talk-actions';
-import { parseVisitAction, toPublicVisit, type VisitInput, type Visiting, type VisitRefusal } from './talk-visits';
+import {
+  parseVisitAction,
+  toPublicVisit,
+  type PublicTalkVisit,
+  type VisitInput,
+  type Visiting,
+  type VisitRefusal,
+} from './talk-visits';
 
 /**
  * A moment: one short action someone plays on their character (a smile, a wave, a dance). The last one per
@@ -89,6 +96,26 @@ const paired = (action: StageActionId) => PAIRED_MOMENTS.includes(action);
 
 const playing = (m: TalkMoment, at: Date) => at.getTime() - new Date(m.at).getTime() < STAGE_ACTION_SECONDS[m.action] * 1000;
 
+/** Held (a hug): it goes on until one of the two ends it, not for its seconds. */
+const held = (m: TalkMoment) => STAGE_HOLD_ACTIONS.includes(m.action);
+
+/** A held moment belongs to the visit it began in: one left over from an earlier visit is over. */
+const heldIn = (m: TalkMoment, visit: PublicTalkVisit | null) =>
+  !!visit?.acceptedAt && new Date(m.at).getTime() >= new Date(visit.acceptedAt).getTime();
+
+/** What the two do together at this time (or are still letting go of), so nothing else starts over it. */
+const busyWith = (moments: Record<string, TalkMoment>, visit: PublicTalkVisit | null, at: Date) =>
+  Object.values(moments).filter(
+    (m) => paired(m.action) && !endedBy(m, moments) && (held(m) ? heldIn(m, visit) : playing(m, at)),
+  );
+
+/**
+ * What the next moment must wait for. A held one only for its own seconds: after that the next they both agree to
+ * takes its place. An app from before holding shows no way to end it, and must not be stuck in it.
+ */
+const inTheWay = (moments: Record<string, TalkMoment>, visit: PublicTalkVisit | null, at: Date) =>
+  busyWith(moments, visit, at).some((m) => playing(m, at));
+
 /** A Together moment someone ended later on (the end_together after it). */
 const endedBy = (m: TalkMoment, moments: Record<string, TalkMoment>) =>
   m.action !== END_TOGETHER &&
@@ -128,9 +155,7 @@ export function nextMoments(
   const at = 'ask' in step ? step.ask.at : step.answer.at;
   const visit = toPublicVisit(session.visit, at, session.awaySince);
   const together = visit?.state === 'together' && visit.id === visitId;
-  const busy = Object.values(session.moments).some(
-    (m) => paired(m.action) && playing(m, at) && !endedBy(m, session.moments),
-  );
+  const busy = inTheWay(session.moments, visit, at);
   const ask = session.ask;
   if ('ask' in step) {
     if (!together) return { refused: 'VISIT_GONE' };
@@ -192,35 +217,34 @@ function played(
   const left = visit?.state === 'leaving' || visit?.state === 'together';
   if (moment.action === END_TOGETHER) {
     if (!left || visit.id !== visitId) return { refused: 'VISIT_GONE' };
-    const going = Object.values(session.moments).some(
-      (m) => paired(m.action) && m.action !== END_TOGETHER && playing(m, moment.at) && !endedBy(m, session.moments),
-    );
+    const going = busyWith(session.moments, visit, moment.at).some((m) => m.action !== END_TOGETHER);
     // Nothing to end (it ended already, or by itself): nothing changes.
-    return { moments: going ? { ...session.moments, [userId]: moment } : session.moments };
+    if (!going) return { moments: session.moments };
+    // What was ended goes now: a held one would come back once a later moment takes this end's place.
+    const others = Object.entries(session.moments).filter(([, m]) => !paired(m.action));
+    return { moments: { ...Object.fromEntries(others), [userId]: moment } };
   }
   if (paired(moment.action) && (!together || visit.id !== visitId)) return { refused: 'VISIT_GONE' };
   // One thing together at a time: until it is over, ended early, or done letting go after being ended.
-  if (together && Object.values(session.moments).some(
-    (m) => paired(m.action) && playing(m, moment.at) && !endedBy(m, session.moments),
-  )) return { refused: 'VISIT_BUSY' };
+  if (together && inTheWay(session.moments, visit, moment.at)) return { refused: 'VISIT_BUSY' };
   // A joint performance replaces either person's earlier solo moment, also after reconnect.
   return { moments: { ...(paired(moment.action) ? {} : session.moments), [userId]: moment } };
 }
 
-/** Only moments still playing, by user id. */
+/** Only moments still playing (or held), by user id. `visit`: the one going on, for what the two do together. */
 export function toPublicMoments(
   moments: Record<string, TalkMoment> | undefined,
   now: Date,
-  together = false,
+  visit: PublicTalkVisit | null = null,
 ): Record<string, PublicTalkMoment> {
   const out: Record<string, PublicTalkMoment> = {};
   for (const [userId, m] of Object.entries(moments ?? {})) {
     if (!isTalkMomentAction(m.action)) continue;
-    if (paired(m.action) && !together && m.action !== END_TOGETHER) continue;
+    if (paired(m.action) && visit?.state !== 'together' && m.action !== END_TOGETHER) continue;
     // A phone that joins after it was ended early does not play it again.
     if (endedBy(m, moments ?? {})) continue;
     const at = new Date(m.at);
-    if (now.getTime() - at.getTime() > STAGE_ACTION_SECONDS[m.action] * 1000 + LATE_MS) continue;
+    if (held(m) ? !heldIn(m, visit) : now.getTime() - at.getTime() > STAGE_ACTION_SECONDS[m.action] * 1000 + LATE_MS) continue;
     out[userId] = { action: m.action, id: m.id, at: at.toISOString() };
   }
   return out;

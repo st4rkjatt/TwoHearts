@@ -164,6 +164,58 @@ describe('a moment in Talk', () => {
     expect(await t.together(t.aman.id, t.priya.id, 'hug', visitId)).toMatchObject({ ok: true });
   });
 
+  describe('a hug they hold', () => {
+    const minutes = (n: number) => n * 60_000;
+
+    it.each(['aman', 'priya'] as const)('goes on for both until %s ends it', async (who) => {
+      const t = await build();
+      const visitId = await t.visit();
+      expect(await t.together(t.priya.id, t.aman.id, 'hug', visitId)).toMatchObject({ ok: true });
+      jest.advanceTimersByTime(minutes(5));
+      // A phone that looks (or comes back) now gets it with when it began, so both are in the same hold.
+      const seen = await Promise.all([t.aman, t.priya].map(async (p) => (await t.talk.getSession(auth(p.id))).moments));
+      expect(seen[0]?.[t.priya.id]).toMatchObject({ action: 'hug' });
+      expect(seen[1]).toEqual(seen[0]);
+      expect(await t.play(t[who].id, END_TOGETHER, { visitId })).toMatchObject({ ok: true });
+      const after = (await t.talk.getSession(auth(t.aman.id))).moments;
+      expect(Object.values(after ?? {}).map((m) => m.action)).toEqual([END_TOGETHER]);
+      // Letting go, then the next; and a wave does not bring the old hug back.
+      jest.advanceTimersByTime(STAGE_ACTION_SECONDS[END_TOGETHER] * 1000);
+      expect(await t.play(t[who].id, 'wave')).toMatchObject({ ok: true });
+      const waving = (await t.talk.getSession(auth(t.aman.id))).moments;
+      expect(Object.values(waving ?? {}).map((m) => m.action)).toEqual(['wave']);
+      expect(await t.together(t.aman.id, t.priya.id, 'handshake', visitId)).toMatchObject({ ok: true });
+    });
+
+    it('makes way for the next they agree to once they have hugged (an older app cannot end it)', async () => {
+      const t = await build();
+      const visitId = await t.visit();
+      await t.together(t.priya.id, t.aman.id, 'hug', visitId);
+      jest.advanceTimersByTime(3000);
+      expect(await t.ask(t.aman.id, 'handshake', { visitId })).toMatchObject({ ok: false, code: 'VISIT_BUSY' });
+      jest.advanceTimersByTime(30_000);
+      // A wave of one of them leaves the hug on.
+      expect(await t.play(t.aman.id, 'wave')).toMatchObject({ ok: true });
+      expect((await t.talk.getSession(auth(t.aman.id))).moments?.[t.priya.id]).toMatchObject({ action: 'hug' });
+      expect(await t.together(t.aman.id, t.priya.id, 'handshake', visitId)).toMatchObject({ ok: true });
+      const { moments } = await t.talk.getSession(auth(t.priya.id));
+      expect(Object.values(moments ?? {}).map((m) => m.action)).toEqual(['handshake']);
+    });
+
+    it('is over with its visit, and does not come back in the next one', async () => {
+      const t = await build();
+      const visitId = await t.visit();
+      await t.together(t.priya.id, t.aman.id, 'hug', visitId);
+      jest.advanceTimersByTime(minutes(1));
+      await t.talk.leaveVisit(t.priya.id, { coupleId: t.couple.id, clientActionId: action(), visitId });
+      expect((await t.talk.getSession(auth(t.aman.id))).moments).toBeUndefined();
+      jest.advanceTimersByTime(minutes(2));
+      const next = await t.visit();
+      expect((await t.talk.getSession(auth(t.aman.id))).moments).toBeUndefined();
+      expect(await t.together(t.aman.id, t.priya.id, 'hug', next)).toMatchObject({ ok: true });
+    });
+  });
+
   it('plays nothing on a no; the asker may ask again', async () => {
     const t = await build();
     const visitId = await t.visit();

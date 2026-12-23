@@ -110,7 +110,7 @@ export type TalkActionResult =
 function toPublicState(session: StoredTalkSession, now: Date): PublicTalkState {
   const postures = toPublicPostures(session.postures);
   const visit = toPublicVisit(session.visit, now, session.awaySince);
-  const moments = toPublicMoments(session.moments, now, visit?.state === 'together');
+  const moments = toPublicMoments(session.moments, now, visit);
   const ask = toPublicAsk(session.ask, now, visit?.state === 'together' ? visit.id : undefined);
   const feelings: Record<string, PublicTalkFeeling> = {};
   for (const [userId, value] of Object.entries(session.feelings)) {
