@@ -171,7 +171,6 @@ async function goLive(person: Person, streamId: string): Promise<Phone> {
   const phone = await Phone.connect(person.token);
   await phone.ask('couple:join');
   await phone.ask('drawing:join', { streamId });
-  await phone.ask('join_arena');
   await phone.ask('talk:join');
   return phone;
 }
@@ -394,7 +393,6 @@ describe('a stranger from another couple', () => {
     const own = await ravisPhone.ask<{ coupleId: string }>('couple:join', { coupleId });
     expect(own.coupleId).not.toBe(coupleId);
     await ravisPhone.ask('drawing:join', { streamId: 'ravi-stream', coupleId });
-    await ravisPhone.ask('join_arena', { coupleId });
     const talk = await ravisPhone.ask<{ coupleId: string }>('talk:join', { coupleId });
     expect(talk.coupleId).not.toBe(coupleId);
     for (const event of ['join', 'subscribe', 'room:join', 'joinRoom']) {
@@ -410,7 +408,6 @@ describe('a stranger from another couple', () => {
     await call('post', '/couples/me/interactions', aman.token, { kind: 'flower' });
     await call('patch', '/users/me/mood', aman.token, { mood: 'missing', shareMood: true });
     await phones[0].ask('drawing:stroke:start', stroke('aman-stream'));
-    phones[0].send('arena_action', { action: 'throw_pillow' });
     await phones[0].ask('talk:leave');
     await phones[0].ask('talk:join');
     expect(await phones[0].ask('talk:feeling:set', feeling(coupleId))).toMatchObject({ ok: true });
@@ -426,7 +423,6 @@ describe('a stranger from another couple', () => {
         'couple:interaction',
         'mood:updated',
         'drawing:live:start',
-        'arena_action',
         'talk:presence',
         'talk:state',
         'notification:created',
@@ -438,7 +434,6 @@ describe('a stranger from another couple', () => {
     phones.forEach((phone) => (phone.heard.length = 0));
     await ravisPhone.ask('drawing:stroke:start', { ...stroke('priya-stream'), coupleId });
     await ravisPhone.ask('drawing:leave', { streamId: 'priya-stream', coupleId });
-    ravisPhone.send('arena_action', { action: 'throw_pillow', coupleId });
     await ravisPhone.ask('talk:leave', { coupleId });
     expect(await ravisPhone.ask('talk:feeling:set', feeling(coupleId))).toEqual({
       ok: false,
@@ -491,8 +486,7 @@ describe('someone without a partner', () => {
       ok: false,
       code: 'NOT_CONNECTED',
     });
-    for (const event of ['couple:join', 'join_arena'])
-      expect((await phone.ask(event)).ok).toBe(false);
+    expect((await phone.ask('couple:join')).ok).toBe(false);
     expect((await phone.ask('drawing:join', { streamId: 'x' })).ok).toBe(false);
     phone.close();
   });

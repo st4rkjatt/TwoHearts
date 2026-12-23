@@ -5,7 +5,7 @@ export type AppNotificationDocument = HydratedDocument<AppNotification>;
 export type AppNotificationKind =
   'drawing' | 'love-note' | 'chat' | 'reaction' | 'pairing' | 'mood' | 'interaction';
 export type AppNotificationFilter = 'all' | 'unread' | 'drawing' | 'notes';
-export type AppNotificationTargetRoute = '/drawing' | '/chat' | '/home' | '/pairing' | '/arena';
+export type AppNotificationTargetRoute = '/drawing' | '/chat' | '/home' | '/pairing';
 
 @Schema({ collection: 'app_notifications', timestamps: true })
 export class AppNotification {
@@ -19,7 +19,7 @@ export class AppNotification {
   kind!: AppNotificationKind;
   @Prop({ required: true, maxlength: 120 }) title!: string;
   @Prop({ required: true, maxlength: 200 }) body!: string;
-  @Prop({ required: true, enum: ['/drawing', '/chat', '/home', '/pairing', '/arena'] })
+  @Prop({ required: true, enum: ['/drawing', '/chat', '/home', '/pairing'] })
   targetRoute!: AppNotificationTargetRoute;
   @Prop({ type: Object, default: {} }) targetParams!: Record<string, string>;
   @Prop({ type: String }) entityId?: string;

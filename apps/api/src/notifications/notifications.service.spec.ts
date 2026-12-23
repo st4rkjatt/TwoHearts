@@ -224,7 +224,8 @@ describe('NotificationsService', () => {
       coupleId: 'couple-hug',
       mood: 'angry',
     });
-    expect(moodNotif.notification.targetRoute).toBe('/arena');
+    expect(moodNotif.notification.targetRoute).toBe('/home');
+    expect(moodNotif.notification.body).toBe('Priya is feeling angry');
 
     const hugNotif = await service.notifyCoupleInteraction({
       recipientUserId: rahul.id,

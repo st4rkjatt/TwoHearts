@@ -212,14 +212,11 @@ export class NotificationsService {
   }) {
     const actorName = await this.actorLabel(params.actorUserId);
     const eventId = randomUUID();
-    const isAngry = params.mood === 'angry';
     const body =
       formatSnippet(params.message ?? '', 90) ||
-      (isAngry
-        ? 'Tap to enter the Grumpy Arena'
-        : params.mood === 'missing'
-          ? `${actorName} is missing you`
-          : `${actorName} shared a ${params.mood} mood`);
+      (params.mood === 'missing'
+        ? `${actorName} is missing you`
+        : `${actorName} is feeling ${params.mood}`);
     const result = await this.appNotifications.createIdempotent({
       userId: params.recipientUserId,
       coupleId: params.coupleId,
@@ -227,7 +224,7 @@ export class NotificationsService {
       kind: 'mood',
       title: `${actorName} feels ${params.mood}`,
       body,
-      targetRoute: isAngry ? '/arena' : '/home',
+      targetRoute: '/home',
       targetParams: { mood: params.mood },
       entityId: eventId,
       dedupeKey: `mood:${params.actorUserId}:${eventId}`,

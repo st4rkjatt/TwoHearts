@@ -89,7 +89,6 @@ async function build() {
   const joinAll = async (socket: FakeSocket) => {
     await gateway.joinCouple(socket as never);
     await gateway.joinDrawing(socket as never, { streamId: `d-${socket.id}` });
-    await gateway.joinArena(socket as never);
   };
   return {
     users,
@@ -112,7 +111,7 @@ describe('unpairing while both are live', () => {
     const t = await build();
     const phones = [t.open(t.aman.id), t.open(t.aman.id), t.open(t.priya.id)];
     for (const phone of phones) await t.joinAll(phone);
-    expect(phones.at(-1)?.coupleRooms).toHaveLength(3);
+    expect(phones.at(-1)?.coupleRooms).toHaveLength(2);
 
     await t.couples.unpair(auth(t.priya.id));
     for (const phone of phones) {
@@ -135,7 +134,6 @@ describe('unpairing while both are live', () => {
     t.gateway.broadcastDrawing(id, {});
     t.gateway.broadcastMoodUpdate(id, {} as never);
     t.gateway.broadcastCoupleInteraction(id, {} as never);
-    await t.gateway.handleArenaAction(his as never, { action: 'throw_pillow' });
     await t.gateway.startLiveStroke(his as never, {
       streamId: `d-${his.id}`,
       strokeIndex: 0,
@@ -152,7 +150,7 @@ describe('unpairing while both are live', () => {
     const other = t.open(ravi.id);
     await t.joinAll(other);
     await t.couples.unpair(auth(t.aman.id));
-    expect(other.coupleRooms).toHaveLength(3);
+    expect(other.coupleRooms).toHaveLength(2);
     expect(other.heard).not.toContain('couple:unpaired');
   });
 
@@ -162,7 +160,6 @@ describe('unpairing while both are live', () => {
       'drawing',
       (g: MessagesGateway, s: FakeSocket) => g.joinDrawing(s as never, { streamId: 'd' }),
     ],
-    ['arena', (g: MessagesGateway, s: FakeSocket) => g.joinArena(s as never)],
   ])('keeps out a %s join that started just before', async (_name, join) => {
     const t = await build();
     const phone = t.open(t.aman.id);

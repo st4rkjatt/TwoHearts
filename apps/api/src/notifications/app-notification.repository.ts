@@ -76,8 +76,11 @@ function toStored(value: AppNotificationDocument | Record<string, unknown>): Sto
     actorUserId: String(raw.actorUserId),
     kind: raw.kind as AppNotificationKind,
     title: String(raw.title),
-    body: String(raw.body),
-    targetRoute: raw.targetRoute as AppNotificationTargetRoute,
+    // Preserve notes on old mood alerts, replacing only the retired default prompt.
+    body: raw.targetRoute === '/arena' && raw.body === 'Tap to enter the Grumpy Arena'
+      ? 'View your partner’s mood'
+      : String(raw.body),
+    targetRoute: raw.targetRoute === '/arena' ? '/home' : raw.targetRoute as AppNotificationTargetRoute,
     targetParams,
     ...(typeof raw.entityId === 'string' ? { entityId: raw.entityId } : {}),
     dedupeKey: String(raw.dedupeKey),
