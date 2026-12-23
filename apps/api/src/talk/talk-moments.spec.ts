@@ -134,7 +134,7 @@ describe('a moment in Talk', () => {
 
   it('has every Together moment of the stage, all inside a visit', () => {
     for (const id of ['shoulder_rest', 'forehead_touch', 'cheek_kiss', 'cuddle', 'eye_contact', 'head_pat',
-      'shoulder_massage', 'emotional_comfort', 'head_massage', 'couple_dance', 'shared_laugh', 'emotional_hug',
+      'hair_ruffle', 'tickle', 'shoulder_massage', 'emotional_comfort', 'head_massage', 'couple_dance', 'shared_laugh', 'emotional_hug',
       'reunion_hug', 'relax_together', 'hold_hands', 'hug', 'handshake', 'sit_together'])
       expect(PAIRED_MOMENTS).toContain(id);
   });

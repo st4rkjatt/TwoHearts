@@ -57,6 +57,8 @@ export const STAGE_ACTION_SECONDS = {
   cuddle: 20,
   eye_contact: 7,
   head_pat: 6,
+  hair_ruffle: 6,
+  tickle: 7,
   shoulder_massage: 11,
   emotional_comfort: 18,
   head_massage: 11,
@@ -82,6 +84,8 @@ export const STAGE_TOGETHER: Partial<Record<StageActionId, 'near' | 'facing' | '
   cuddle: 'sofa',
   eye_contact: 'near',
   head_pat: 'near',
+  hair_ruffle: 'near',
+  tickle: 'near',
   shoulder_massage: 'near',
   emotional_comfort: 'sofa',
   head_massage: 'near',
@@ -92,6 +96,6 @@ export const STAGE_TOGETHER: Partial<Record<StageActionId, 'near' | 'facing' | '
   reunion_hug: 'near',
   relax_together: 'sofa',
 };
-export const STAGE_TOGETHER_ACTIONS: readonly StageActionId[] = ['hold_hands', 'hug', 'handshake', 'sit_together', 'shoulder_rest', 'forehead_touch', 'cheek_kiss', 'cuddle', 'eye_contact', 'head_pat', 'shoulder_massage', 'emotional_comfort', 'head_massage', 'couple_dance', 'shared_laugh', 'pillow_fight', 'emotional_hug', 'reunion_hug', 'relax_together'];
+export const STAGE_TOGETHER_ACTIONS: readonly StageActionId[] = ['hold_hands', 'hug', 'handshake', 'sit_together', 'shoulder_rest', 'forehead_touch', 'cheek_kiss', 'cuddle', 'eye_contact', 'head_pat', 'hair_ruffle', 'tickle', 'shoulder_massage', 'emotional_comfort', 'head_massage', 'couple_dance', 'shared_laugh', 'pillow_fight', 'emotional_hug', 'reunion_hug', 'relax_together'];
 /** Of those, the ones that go on until one of the two ends them (end_together) or the visit ends. */
 export const STAGE_HOLD_ACTIONS: readonly StageActionId[] = ['hug'];

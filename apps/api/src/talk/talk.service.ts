@@ -9,6 +9,8 @@ import { type AvatarLook } from '../users/wardrobe';
 import { TalkActionInput } from './talk-actions';
 import {
   FEELING_LIFETIME_MS,
+  KeepFeelingInput,
+  KEPT_LIFETIME_MS,
   PublicTalkFeeling,
   SetFeelingInput,
   toPublicFeeling,
@@ -250,6 +252,37 @@ export class TalkService implements OnModuleInit {
       });
       return session && { session, done: true };
     });
+  }
+
+  /** "Keep active": the feeling one has now stays until they take it away, or lasts its usual time again. */
+  keepFeeling(userId: string, input: KeepFeelingInput): Promise<TalkActionResult> {
+    return this.act(userId, input, async () => {
+      const now = new Date();
+      const session = await this.sessions.ensure(input.coupleId);
+      const current = session.feelings[userId];
+      if (!current || current.expiresAt <= now) return { session, done: true };
+      const kept = await this.sessions.setFeeling({
+        coupleId: input.coupleId,
+        userId,
+        clientActionId: input.clientActionId,
+        // The same start, so nobody is told twice.
+        feeling: {
+          feeling: current.feeling,
+          since: current.since,
+          expiresAt: new Date(now.getTime() + (input.keep ? KEPT_LIFETIME_MS : FEELING_LIFETIME_MS)),
+          ...(input.keep ? { kept: true } : {}),
+        },
+      });
+      return kept && { session: kept, done: true };
+    });
+  }
+
+  /** Teasing the partner about the mood they are in. Nothing is kept: it is seen now or not at all. */
+  async tease(userId: string, input: TalkActionInput): Promise<string | undefined> {
+    const couple = await this.connectedCouple(userId);
+    if (couple?.id !== input.coupleId) return undefined;
+    const { feelings } = await this.sessions.ensure(couple.id);
+    return toPublicFeeling(feelings[couple.partner.id], new Date()) && couple.partner.id;
   }
 
   /** A rose in the partner's room. It waits there, however long they are away. */

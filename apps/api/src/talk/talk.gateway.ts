@@ -14,7 +14,7 @@ import { MessageRateLimiter } from '../messages/message-rate-limiter';
 import { socketOptions } from '../messages/socket-origin';
 import { userRoom } from '../messages/socket-rooms';
 import { parseTalkAction, TalkActionInput } from './talk-actions';
-import { parseSetFeeling } from './talk-feelings';
+import { parseKeepFeeling, parseSetFeeling } from './talk-feelings';
 import { parseAnswerMoment, parseAskMoment, parsePlayMoment } from './talk-moments';
 import { parseSetPosture } from './talk-postures';
 import { parsePickUpFlower } from './talk-flowers';
@@ -37,6 +37,7 @@ type ActionReply =
   | Extract<TalkActionResult, { ok: false }>;
 
 const FEELINGS_PER_MINUTE = 30;
+const TEASES_PER_MINUTE = 12;
 const POSTURES_PER_MINUTE = 30;
 const MOMENTS_PER_MINUTE = 40;
 const FLOWER_ACTIONS_PER_MINUTE = 30;
@@ -53,6 +54,7 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
 
   private server?: Server;
   private readonly feelingLimit = new MessageRateLimiter(FEELINGS_PER_MINUTE, 60_000);
+  private readonly teaseLimit = new MessageRateLimiter(TEASES_PER_MINUTE, 60_000);
   private readonly postureLimit = new MessageRateLimiter(POSTURES_PER_MINUTE, 60_000);
   private readonly momentLimit = new MessageRateLimiter(MOMENTS_PER_MINUTE, 60_000);
   private readonly flowerLimit = new MessageRateLimiter(FLOWER_ACTIONS_PER_MINUTE, 60_000);
@@ -124,6 +126,40 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     return this.act(client, this.feelingLimit, parseSetFeeling(body), (userId, input) =>
       this.talk.setFeeling(userId, input),
     );
+  }
+
+  @SubscribeMessage('talk:feeling:keep')
+  keepFeeling(
+    @ConnectedSocket() client: TalkSocket,
+    @MessageBody() body: unknown,
+  ): Promise<ActionReply> {
+    return this.act(client, this.feelingLimit, parseKeepFeeling(body), (userId, input) =>
+      this.talk.keepFeeling(userId, input),
+    );
+  }
+
+  /** Teasing the partner about their mood: their phone shows it for a moment, if it is open. */
+  @SubscribeMessage('talk:feeling:tease')
+  async tease(
+    @ConnectedSocket() client: TalkSocket,
+    @MessageBody() body: unknown,
+  ): Promise<{ ok: boolean }> {
+    const { userId } = client.data;
+    const input = parseTalkAction(body);
+    if (!userId || !input) return { ok: false };
+    try {
+      this.teaseLimit.assertAllowed(userId);
+      const partnerId = await this.talk.tease(userId, input);
+      if (!partnerId) return { ok: false };
+      this.server?.to(userRoom(partnerId)).emit('talk:teased', {
+        id: input.clientActionId,
+        coupleId: input.coupleId,
+        from: userId,
+      });
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
   }
 
   /** Works from Home as well, as feelings do. */

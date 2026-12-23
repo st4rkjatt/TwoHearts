@@ -58,6 +58,7 @@ async function build() {
     pair,
     phone,
     choose,
+    gateway,
     session,
     sent,
   };
@@ -299,5 +300,62 @@ describe('parseSetFeeling', () => {
   it('takes only what it knows', () => {
     const input = { clientActionId: 'a'.repeat(16), coupleId: 'c1', feeling: null };
     expect(parseSetFeeling({ ...input, userId: 'someone-else', version: 99 })).toEqual(input);
+  });
+});
+
+describe('a feeling kept on, and teased', () => {
+  beforeEach(() => jest.useFakeTimers({ now: new Date('2026-12-01T10:00:00.000Z') }));
+  afterEach(() => jest.useRealTimers());
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it('stays for both past its usual time, with the same start, until it is taken away', async () => {
+    const t = await build();
+    await t.choose(t.priya.id, 'sad');
+    jest.advanceTimersByTime(60_000);
+    const socket = { data: { userId: t.priya.id } } as never;
+    const keep = (on: unknown) =>
+      t.gateway.keepFeeling(socket, { clientActionId: action(), coupleId: t.couple.id, keep: on });
+    expect(await keep(true)).toMatchObject({ ok: true });
+    expect(await keep('yes')).toEqual({ ok: false, code: 'BAD_REQUEST' });
+    jest.setSystemTime(Date.now() + 30 * DAY);
+    expect((await t.session(t.aman.id)).partner.feeling).toMatchObject({
+      feeling: 'sad',
+      since: '2026-12-01T10:00:00.000Z',
+      kept: true,
+    });
+    expect(await keep(false)).toMatchObject({ ok: true });
+    expect((await t.session(t.aman.id)).partner.feeling).not.toHaveProperty('kept');
+    jest.setSystemTime(Date.now() + FEELING_LIFETIME_MS);
+    expect((await t.session(t.aman.id)).partner).not.toHaveProperty('feeling');
+    // Nothing on: nothing to keep.
+    expect(await keep(true)).toMatchObject({ ok: true });
+    expect((await t.session(t.aman.id)).partner).not.toHaveProperty('feeling');
+  });
+
+  it('a tease reaches only the partner who is in a mood', async () => {
+    const t = await build();
+    const tease = (userId: string | undefined, over: object = {}) =>
+      t.gateway.tease({ data: { userId } } as never, {
+        clientActionId: action(),
+        coupleId: t.couple.id,
+        ...over,
+      });
+    expect(await tease(t.aman.id)).toEqual({ ok: false });
+    await t.choose(t.priya.id, 'angry');
+    t.sent.length = 0;
+    expect(await tease(t.aman.id)).toEqual({ ok: true });
+    expect(t.sent).toEqual([
+      {
+        to: `user:${t.priya.id}`,
+        event: 'talk:teased',
+        payload: { id: expect.any(String), coupleId: t.couple.id, from: t.aman.id },
+      },
+    ]);
+    expect(await tease(undefined)).toEqual({ ok: false });
+    expect(await tease(t.aman.id, { coupleId: 'another' })).toEqual({ ok: false });
+    const stranger = await t.create('Stranger');
+    expect(await tease(stranger.id)).toEqual({ ok: false });
+    for (let i = 0; i < 20; i += 1) await tease(t.aman.id);
+    expect(await tease(t.aman.id)).toEqual({ ok: false });
   });
 });
