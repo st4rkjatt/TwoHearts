@@ -382,8 +382,27 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     this.server?.to(this.room(coupleId)).emit('message:created', message);
   }
 
-  broadcastReaction(coupleId: string, message: StoredMessage): void {
-    this.server?.to(this.room(coupleId)).emit('message:updated', message);
+  /** A reaction or an edit. Not to those who took the message off their side: it would come back. */
+  broadcastUpdated(coupleId: string, message: StoredMessage, hiddenFor: string[] = []): void {
+    const room = this.server?.to(this.room(coupleId));
+    (hiddenFor.length > 0 ? room?.except(hiddenFor.map(userRoom)) : room)?.emit(
+      'message:updated',
+      message,
+    );
+  }
+
+  broadcastBurst(payload: { coupleId: string; id: string; userId: string }): void {
+    this.server?.to(this.room(payload.coupleId)).emit('message:burst', payload);
+  }
+
+  /** Gone for both, or (with `onlyFor`) from the phones of the one who took it off their side. */
+  broadcastRemoved(
+    payload: { coupleId: string; id: string } | { coupleId: string; upTo: string },
+    onlyFor?: string,
+  ): void {
+    this.server
+      ?.to(onlyFor ? userRoom(onlyFor) : this.room(payload.coupleId))
+      .emit('message:removed', payload);
   }
 
   broadcastDrawing(coupleId: string, drawing: unknown): void {

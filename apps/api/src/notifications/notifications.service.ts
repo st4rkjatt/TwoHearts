@@ -103,6 +103,19 @@ export class NotificationsService {
     return this.appNotifications.deleteByEntity('drawing', drawingId);
   }
 
+  /** A message, a love note and the reactions to it all quote its words. */
+  async deleteMessageNotifications(messageIds: string[]) {
+    return this.appNotifications.deleteByEntities(['chat', 'love-note', 'reaction'], messageIds);
+  }
+
+  async updateMessageNotification(messageId: string, content: string) {
+    await this.appNotifications.setBodyByEntity(
+      ['chat', 'love-note'],
+      messageId,
+      formatSnippet(content, 90),
+    );
+  }
+
   async notifyDrawingSaved(params: {
     recipientUserId: string;
     actorUserId: string;
@@ -345,7 +358,11 @@ export class NotificationsService {
       await this.devices.removeInstallation(userId, input.installationId);
       return { registered: false };
     }
-    await this.devices.register({ ...input, userId, wallpaperOptIn: input.wallpaperOptIn === true });
+    await this.devices.register({
+      ...input,
+      userId,
+      wallpaperOptIn: input.wallpaperOptIn === true,
+    });
     return { registered: true };
   }
 
@@ -401,7 +418,12 @@ export class NotificationsService {
     makeWallpaperData?: () => Record<string, string>,
   ): Promise<boolean> {
     const devices = await this.devices.listForUser(recipientUserId);
-    const optedIn = devices.filter((device) => device.overlayOptIn || device.notificationOptIn || (makeWallpaperData && device.wallpaperOptIn));
+    const optedIn = devices.filter(
+      (device) =>
+        device.overlayOptIn ||
+        device.notificationOptIn ||
+        (makeWallpaperData && device.wallpaperOptIn),
+    );
     if (!optedIn.length) return false;
 
     const projectId = await this.projectId();
@@ -427,9 +449,10 @@ export class NotificationsService {
             body: JSON.stringify({
               message: {
                 token: device.token,
-                data: device.wallpaperOptIn && makeWallpaperData
-                  ? (wallpaperData ??= makeWallpaperData())
-                  : data,
+                data:
+                  device.wallpaperOptIn && makeWallpaperData
+                    ? (wallpaperData ??= makeWallpaperData())
+                    : data,
                 android: {
                   priority:
                     device.notificationOptIn && device.notificationsEnabled ? 'HIGH' : 'NORMAL',

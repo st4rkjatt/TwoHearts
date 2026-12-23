@@ -56,6 +56,11 @@ export interface AppNotificationsRepository {
     kind: AppNotificationKind,
     entityId: string,
   ): Promise<Array<{ userId: string; unreadCount: number }>>;
+  deleteByEntities(
+    kinds: AppNotificationKind[],
+    entityIds: string[],
+  ): Promise<Array<{ userId: string; unreadCount: number }>>;
+  setBodyByEntity(kinds: AppNotificationKind[], entityId: string, body: string): Promise<void>;
   markAllRead(userId: string, now: Date): Promise<{ unreadCount: number; updatedCount: number }>;
 }
 
@@ -79,9 +84,10 @@ function toStored(value: AppNotificationDocument | Record<string, unknown>): Sto
     kind: raw.kind as AppNotificationKind,
     title: String(raw.title),
     // Preserve notes on old mood alerts, replacing only the retired default prompt.
-    body: isRetiredArena && raw.body === 'Tap to enter the Grumpy Arena'
-      ? 'View your partner’s mood'
-      : String(raw.body),
+    body:
+      isRetiredArena && raw.body === 'Tap to enter the Grumpy Arena'
+        ? 'View your partner’s mood'
+        : String(raw.body),
     targetRoute: isRetiredArena ? '/home' : (storedRoute as AppNotificationTargetRoute),
     targetParams,
     ...(typeof raw.entityId === 'string' ? { entityId: raw.entityId } : {}),
@@ -173,10 +179,21 @@ export class InMemoryAppNotificationsRepository implements AppNotificationsRepos
     return { unreadCount: 0, updatedCount };
   }
 
+  async setBodyByEntity(kinds: AppNotificationKind[], entityId: string, body: string) {
+    for (const [id, item] of this.items.entries())
+      if (kinds.includes(item.kind) && item.entityId === entityId)
+        this.items.set(id, { ...item, body });
+  }
+
   async deleteByEntity(kind: AppNotificationKind, entityId: string) {
+    return this.deleteByEntities([kind], [entityId]);
+  }
+
+  async deleteByEntities(kinds: AppNotificationKind[], entityIds: string[]) {
     const affectedUsers = new Set<string>();
+    const wanted = new Set(entityIds);
     for (const [id, item] of this.items.entries()) {
-      if (item.kind === kind && item.entityId === entityId) {
+      if (kinds.includes(item.kind) && item.entityId && wanted.has(item.entityId)) {
         affectedUsers.add(item.userId);
         this.items.delete(id);
       }
@@ -264,11 +281,20 @@ export class MongoAppNotificationsRepository implements AppNotificationsReposito
     return { unreadCount: 0, updatedCount: result.modifiedCount ?? 0 };
   }
 
+  async setBodyByEntity(kinds: AppNotificationKind[], entityId: string, body: string) {
+    await this.model.updateMany({ kind: { $in: kinds }, entityId }, { $set: { body } }).exec();
+  }
+
   async deleteByEntity(kind: AppNotificationKind, entityId: string) {
-    const matches = await this.model.find({ kind, entityId }, { userId: 1 }).lean().exec();
+    return this.deleteByEntities([kind], [entityId]);
+  }
+
+  async deleteByEntities(kinds: AppNotificationKind[], entityIds: string[]) {
+    const query = { kind: { $in: kinds }, entityId: { $in: entityIds } };
+    const matches = await this.model.find(query, { userId: 1 }).lean().exec();
     const affectedUsers = new Set(matches.map((entry) => entry.userId));
     if (affectedUsers.size === 0) return [];
-    await this.model.deleteMany({ kind, entityId }).exec();
+    await this.model.deleteMany(query).exec();
     return Promise.all(
       [...affectedUsers].map(async (userId) => ({
         userId,

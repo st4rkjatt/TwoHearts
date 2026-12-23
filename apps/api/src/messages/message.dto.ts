@@ -1,5 +1,14 @@
 import { Transform } from 'class-transformer';
-import { IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import {
+  IsIn,
+  IsISO8601,
+  IsNumberString,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 
 export class SendMessageDto {
   @IsIn(['chat', 'love-note']) kind!: 'chat' | 'love-note';
@@ -16,6 +25,44 @@ export class SendMessageDto {
 export class ListMessagesDto {
   @IsOptional() @IsString() @MaxLength(100) before?: string;
   @IsOptional() @IsIn(['chat', 'love-note']) kind?: 'chat' | 'love-note';
+  /** The `now` of an earlier answer: also answers what was edited or removed since. */
+  @IsOptional() @IsISO8601() @MaxLength(40) since?: string;
+}
+
+export class EditMessageDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(2000)
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  content!: string;
+}
+
+export class SearchMessagesDto {
+  @IsString()
+  @MinLength(2)
+  @MaxLength(80)
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  q!: string;
+}
+
+export class SendFileDto {
+  @IsString() @Matches(/^[A-Za-z0-9_-]{16,64}$/) clientMessageId!: string;
+  @IsOptional() @IsString() @MaxLength(64) coupleId?: string;
+  @IsIn(['voice', 'image', 'file']) type!: 'voice' | 'image' | 'file';
+  @IsOptional() @IsString() @MaxLength(200) name?: string;
+  @IsOptional() @IsNumberString() @MaxLength(6) seconds?: string;
+}
+
+export type RemoveScope = 'me' | 'both';
+
+export class DeleteMessageDto {
+  @IsIn(['me', 'both']) scope!: RemoveScope;
+}
+
+export class ClearMessagesDto {
+  @IsIn(['me', 'both']) scope!: RemoveScope;
+  /** When the last message to go was written: anything newer stays. */
+  @IsISO8601() @MaxLength(40) upTo!: string;
 }
 
 export class SetReactionDto {

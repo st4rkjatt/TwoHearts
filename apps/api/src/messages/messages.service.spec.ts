@@ -6,6 +6,7 @@ import { InMemoryCouplesRepository } from '../couples/couples.repository';
 import { CouplesService } from '../couples/couples.service';
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { InMemoryMessagesRepository } from './messages.repository';
+import { InMemoryMessageFiles } from './message-files';
 import { MessageRateLimiter } from './message-rate-limiter';
 import { MessagesService } from './messages.service';
 
@@ -14,7 +15,12 @@ describe('MessagesService', () => {
     const users = new UsersService(new InMemoryUsersRepository());
     const couples = new CouplesService(users, new InMemoryCouplesRepository());
     const repository = new InMemoryMessagesRepository();
-    const service = new MessagesService(couples, repository, new MessageRateLimiter(maxMessages));
+    const service = new MessagesService(
+      couples,
+      repository,
+      new MessageRateLimiter(maxMessages),
+      new InMemoryMessageFiles(),
+    );
     const create = (email: string, displayName: string) =>
       users.create({ email, passwordHash: 'test-hash', displayName, city: 'Test City' });
     const a = await create('a@example.test', 'A');
@@ -126,5 +132,116 @@ describe('MessagesService', () => {
         { kind: 'chat', content: 'hello', clientMessageId: 'rate-limit-client-4' },
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  describe('edit, delete and clear', () => {
+    let made = 0;
+    const setupChat = async () => {
+      const all = await setup();
+      const say = async (user: typeof all.a, content: string) =>
+        (
+          await all.service.send(all.auth(user), {
+            kind: 'chat',
+            content,
+            clientMessageId: `edit-delete-client-${(made += 1)}`,
+          })
+        ).message;
+      const seen = async (user: typeof all.a) =>
+        (await all.service.list(all.auth(user))).messages.map(({ content }) => content);
+      return { ...all, say, seen };
+    };
+
+    it('edits only what one wrote oneself, and says that it was edited', async () => {
+      const { service, a, b, c, auth, say, seen } = await setupChat();
+      const message = await say(a, 'helo');
+      for (const other of [b, c])
+        await expect(service.edit(auth(other), message.id, 'x')).rejects.toBeInstanceOf(
+          ForbiddenException,
+        );
+      await expect(service.edit(auth(a), message.id, '   ')).rejects.toBeInstanceOf(HttpException);
+      const edited = await service.edit(auth(a), message.id, ' hello ');
+      expect(edited).toMatchObject({ content: 'hello', editedAt: expect.any(Date) });
+      expect(edited.createdAt).toEqual(message.createdAt);
+      expect(await seen(b)).toEqual(['hello']);
+      const same = await say(a, 'same');
+      expect((await service.edit(auth(a), same.id, 'same')).editedAt).toBeUndefined();
+    });
+
+    it('takes a message off one side only, without telling the other', async () => {
+      const { service, a, b, auth, say, seen } = await setupChat();
+      const message = await say(a, 'hi');
+      await service.remove(auth(b), message.id, 'me');
+      expect(await seen(b)).toEqual([]);
+      expect(await seen(a)).toEqual(['hi']);
+      expect(JSON.stringify(await service.list(auth(a)))).not.toContain('hidden');
+      expect(await service.hiddenFor(message.id)).toEqual([b.id]);
+      // The other can still edit it; it does not come back.
+      await service.edit(auth(a), message.id, 'hi again');
+      expect(await seen(b)).toEqual([]);
+      await expect(service.setReaction(auth(b), message.id, '👍')).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    });
+
+    it('erases for both only what one wrote oneself', async () => {
+      const { service, repository, a, b, c, auth, say, seen } = await setupChat();
+      const message = await say(a, 'secret');
+      for (const other of [b, c])
+        await expect(service.remove(auth(other), message.id, 'both')).rejects.toBeInstanceOf(
+          ForbiddenException,
+        );
+      await service.remove(auth(a), message.id, 'both');
+      await service.remove(auth(a), message.id, 'both');
+      expect(await seen(a)).toEqual([]);
+      expect(await seen(b)).toEqual([]);
+      expect(JSON.stringify(await repository.findById(message.id))).not.toContain('secret');
+      await expect(service.edit(auth(a), message.id, 'back')).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    });
+
+    it('clears one side or both, up to a moment, and never another couple', async () => {
+      const { service, a, b, c, auth, say, seen } = await setupChat();
+      await say(c, 'other couple');
+      await say(a, 'one');
+      const last = await say(b, 'two');
+      await new Promise((done) => setTimeout(done, 5));
+      await say(b, 'written during the countdown');
+      const upTo = last.createdAt.toISOString();
+      expect((await service.clear(auth(a), 'me', upTo)).erased).toEqual([]);
+      expect(await seen(a)).toEqual(['written during the countdown']);
+      expect(await seen(b)).toHaveLength(3);
+      expect((await service.clear(auth(b), 'both', upTo)).erased).toHaveLength(2);
+      expect(await seen(b)).toEqual(['written during the countdown']);
+      expect(await seen(c)).toEqual(['other couple']);
+    });
+
+    it('fills pages after a clear, and tells a phone that was away what changed', async () => {
+      const { service, a, b, auth, say } = await setupChat();
+      const [edited, erased, mine, kept] = [
+        await say(a, 'typo'),
+        await say(a, 'gone'),
+        await say(a, 'off my side'),
+        await say(a, 'kept'),
+      ];
+      const { now, changes } = await service.list(auth(b));
+      expect(changes).toBeUndefined();
+      const later = new Date(new Date(now).getTime() + 5_001).toISOString();
+      jest.useFakeTimers({ now: new Date(later), doNotFake: ['setTimeout', 'nextTick'] });
+      try {
+        jest.advanceTimersByTime(10);
+        await service.edit(auth(a), edited.id, 'fixed');
+        await service.remove(auth(a), erased.id, 'both');
+        await service.remove(auth(b), mine.id, 'me');
+        const forB = (await service.list(auth(b), undefined, undefined, later)).changes!;
+        expect(forB.messages.map(({ content }) => content)).toEqual(['fixed']);
+        expect(forB.removed.sort()).toEqual([erased.id, mine.id].sort());
+        const forA = (await service.list(auth(a), undefined, undefined, later)).changes!;
+        expect(forA.removed).toEqual([erased.id]);
+        expect(forA.messages.map(({ id }) => id)).not.toContain(kept.id);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
   });
 });

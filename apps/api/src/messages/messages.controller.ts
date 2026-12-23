@@ -1,13 +1,37 @@
-import { Body, Controller, Get, Patch, Post, Query, UseGuards, Param } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Patch,
+  Post,
+  Query,
+  UseGuards,
+  Param,
+  StreamableFile,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 
 import { JwtAccessGuard } from '../auth/auth.guard';
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { CouplesService } from '../couples/couples.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { ListMessagesDto, SendMessageDto, SetReactionDto } from './message.dto';
+import {
+  ClearMessagesDto,
+  DeleteMessageDto,
+  EditMessageDto,
+  ListMessagesDto,
+  SearchMessagesDto,
+  SendFileDto,
+  SendMessageDto,
+  SetReactionDto,
+} from './message.dto';
 import { MessagesGateway } from './messages.gateway';
-import { MessagesService } from './messages.service';
+import { MAX_FILE_BYTES, MessagesService } from './messages.service';
 
 @Controller('messages')
 @UseGuards(JwtAccessGuard)
@@ -21,12 +45,53 @@ export class MessagesController {
 
   @Get()
   async list(@CurrentUser() user: AuthenticatedRequestUser, @Query() query: ListMessagesDto) {
-    return { success: true, data: await this.messages.list(user, query.before, query.kind) };
+    return {
+      success: true,
+      data: await this.messages.list(user, query.before, query.kind, query.since),
+    };
+  }
+
+  @Get('search')
+  async search(@CurrentUser() user: AuthenticatedRequestUser, @Query() query: SearchMessagesDto) {
+    return { success: true, data: { messages: await this.messages.search(user, query.q) } };
+  }
+
+  @Get(':id/file')
+  async file(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string) {
+    const { stream, attachment } = await this.messages.openFile(user, id);
+    return new StreamableFile(stream, {
+      type: attachment.mime,
+      length: attachment.size,
+      disposition: `attachment; filename*=UTF-8''${encodeURIComponent(attachment.name)}`,
+    });
+  }
+
+  @Post('file')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_FILE_BYTES, files: 1 } }))
+  async sendFile(
+    @CurrentUser() user: AuthenticatedRequestUser,
+    @Body() input: SendFileDto,
+    @UploadedFile() file?: { buffer: Buffer; mimetype: string; size: number },
+  ) {
+    return this.announce(user, await this.messages.sendFile(user, input, file));
+  }
+
+  @Post(':id/burst')
+  @HttpCode(200)
+  async burst(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string) {
+    this.gateway.broadcastBurst(await this.messages.burst(user, id));
+    return { success: true, data: {} };
   }
 
   @Post()
   async send(@CurrentUser() user: AuthenticatedRequestUser, @Body() input: SendMessageDto) {
-    const result = await this.messages.send(user, input);
+    return this.announce(user, await this.messages.send(user, input));
+  }
+
+  private async announce(
+    user: AuthenticatedRequestUser,
+    result: Awaited<ReturnType<MessagesService['send']>>,
+  ) {
     if (result.created) {
       this.gateway.broadcastCreated(result.message.coupleId, result.message);
       try {
@@ -62,7 +127,11 @@ export class MessagesController {
     @Body() input: SetReactionDto,
   ) {
     const message = await this.messages.setReaction(user, id, input.emoji);
-    this.gateway.broadcastReaction(message.coupleId, message);
+    this.gateway.broadcastUpdated(
+      message.coupleId,
+      message,
+      await this.messages.hiddenFor(message.id),
+    );
     if (input.emoji && message.senderUserId !== user.id) {
       try {
         const created = await this.notifications.notifyMessageReaction({
@@ -84,5 +153,58 @@ export class MessagesController {
       }
     }
     return { success: true, data: { message } };
+  }
+
+  @Patch(':id')
+  async edit(
+    @CurrentUser() user: AuthenticatedRequestUser,
+    @Param('id') id: string,
+    @Body() input: EditMessageDto,
+  ) {
+    const message = await this.messages.edit(user, id, input.content);
+    this.gateway.broadcastUpdated(
+      message.coupleId,
+      message,
+      await this.messages.hiddenFor(message.id),
+    );
+    try {
+      await this.notifications.updateMessageNotification(message.id, message.content);
+    } catch {
+      // The old words in the inbox must not fail the edit.
+    }
+    return { success: true, data: { message } };
+  }
+
+  @Post('clear')
+  @HttpCode(200)
+  async clear(@CurrentUser() user: AuthenticatedRequestUser, @Body() input: ClearMessagesDto) {
+    const { coupleId, upTo, erased } = await this.messages.clear(user, input.scope, input.upTo);
+    this.gateway.broadcastRemoved({ coupleId, upTo }, input.scope === 'me' ? user.id : undefined);
+    await this.forget(erased);
+    return { success: true, data: { upTo } };
+  }
+
+  @Delete(':id')
+  async remove(
+    @CurrentUser() user: AuthenticatedRequestUser,
+    @Param('id') id: string,
+    @Query() query: DeleteMessageDto,
+  ) {
+    const removed = await this.messages.remove(user, id, query.scope);
+    this.gateway.broadcastRemoved(removed, query.scope === 'me' ? user.id : undefined);
+    if (query.scope === 'both') await this.forget([removed.id]);
+    return { success: true, data: { id: removed.id } };
+  }
+
+  /** The inbox quotes the words of a message: those go with it. */
+  private async forget(messageIds: string[]): Promise<void> {
+    if (messageIds.length === 0) return;
+    try {
+      const updates = await this.notifications.deleteMessageNotifications(messageIds);
+      for (const { userId, unreadCount } of updates)
+        this.gateway.broadcastNotificationRead(userId, { unreadCount });
+    } catch {
+      // The message itself is gone already.
+    }
   }
 }

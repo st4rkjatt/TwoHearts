@@ -10,6 +10,7 @@ import {
   MongoMessagesRepository,
   MESSAGES_REPOSITORY,
 } from './messages.repository';
+import { InMemoryMessageFiles, MESSAGE_FILES, MongoMessageFiles } from './message-files';
 import { MessageRateLimiter } from './message-rate-limiter';
 import { MessagesController } from './messages.controller';
 import { MessagesGateway } from './messages.gateway';
@@ -43,6 +44,13 @@ const mongoImports = process.env.MONGO_URI
       ],
       useFactory: (memory: InMemoryMessagesRepository, mongo?: MongoMessagesRepository) =>
         mongo ?? memory,
+    },
+    InMemoryMessageFiles,
+    ...(process.env.MONGO_URI ? [MongoMessageFiles] : []),
+    {
+      provide: MESSAGE_FILES,
+      inject: [InMemoryMessageFiles, ...(process.env.MONGO_URI ? [MongoMessageFiles] : [])],
+      useFactory: (memory: InMemoryMessageFiles, mongo?: MongoMessageFiles) => mongo ?? memory,
     },
     { provide: MessageRateLimiter, useFactory: () => new MessageRateLimiter() },
     MessagesService,
