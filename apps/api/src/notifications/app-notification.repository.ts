@@ -69,6 +69,8 @@ function toStored(value: AppNotificationDocument | Record<string, unknown>): Sto
   for (const [key, val] of Object.entries(targetParamsRaw)) {
     if (typeof val === 'string') targetParams[key] = val;
   }
+  const storedRoute = String(raw.targetRoute);
+  const isRetiredArena = storedRoute === '/arena';
   return {
     id: raw._id?.toString() ?? String(raw.id),
     userId: String(raw.userId),
@@ -77,10 +79,10 @@ function toStored(value: AppNotificationDocument | Record<string, unknown>): Sto
     kind: raw.kind as AppNotificationKind,
     title: String(raw.title),
     // Preserve notes on old mood alerts, replacing only the retired default prompt.
-    body: raw.targetRoute === '/arena' && raw.body === 'Tap to enter the Grumpy Arena'
+    body: isRetiredArena && raw.body === 'Tap to enter the Grumpy Arena'
       ? 'View your partner’s mood'
       : String(raw.body),
-    targetRoute: raw.targetRoute === '/arena' ? '/home' : raw.targetRoute as AppNotificationTargetRoute,
+    targetRoute: isRetiredArena ? '/home' : (storedRoute as AppNotificationTargetRoute),
     targetParams,
     ...(typeof raw.entityId === 'string' ? { entityId: raw.entityId } : {}),
     dedupeKey: String(raw.dedupeKey),
