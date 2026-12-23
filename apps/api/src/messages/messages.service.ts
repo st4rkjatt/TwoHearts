@@ -56,11 +56,15 @@ export class MessagesService {
   ) {}
 
   private async coupleIdFor(user: AuthenticatedRequestUser): Promise<string> {
+    return (await this.coupleFor(user)).id;
+  }
+
+  private async coupleFor(user: AuthenticatedRequestUser) {
     const couple = await this.couplesService.getMyCouple(user);
     if (!couple || couple.status !== 'connected' || couple.memberCount !== 2) {
       throw new ForbiddenException('Connect with a partner to use private messages');
     }
-    return couple.id;
+    return couple;
   }
 
   async send(
@@ -142,6 +146,14 @@ export class MessagesService {
     return this.repository.search(coupleId, words, user.id, MAX_FOUND);
   }
 
+  /** The chat was on their screen up to this moment. */
+  async markSeen(user: AuthenticatedRequestUser, upTo: string) {
+    const coupleId = await this.coupleIdFor(user);
+    const until = new Date(Math.min(new Date(upTo).getTime(), Date.now()));
+    const isNew = await this.repository.markSeen(coupleId, user.id, until);
+    return { coupleId, userId: user.id, upTo: until.toISOString(), isNew };
+  }
+
   /** An emoji in the chat was tapped: it plays on both phones. */
   async burst(user: AuthenticatedRequestUser, messageId: string) {
     const { message } = await this.find(user, messageId);
@@ -151,8 +163,9 @@ export class MessagesService {
   }
 
   async list(user: AuthenticatedRequestUser, before?: string, kind?: MessageKind, since?: string) {
-    const coupleId = await this.coupleIdFor(user);
+    const { id: coupleId, partner } = await this.coupleFor(user);
     const now = new Date();
+    const seenUpTo = partner && (await this.repository.seenUpTo(coupleId, partner.id));
     const messages = await this.repository.list(
       coupleId,
       PAGE_SIZE,
@@ -170,6 +183,8 @@ export class MessagesService {
       : undefined;
     return {
       now: now.toISOString(),
+      /** How far the partner has seen the chat. */
+      seenUpTo: seenUpTo?.toISOString() ?? null,
       ...(changes ? { changes } : {}),
       messages,
       nextCursor:

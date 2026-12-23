@@ -3,7 +3,13 @@ import { InjectModel } from '@nestjs/mongoose';
 import { isValidObjectId, Model } from 'mongoose';
 import { randomUUID } from 'node:crypto';
 
-import { Message, MessageDocument, MessageKind, MessageAttachment } from './message.schema';
+import {
+  Message,
+  MessageDocument,
+  MessageKind,
+  MessageAttachment,
+  MessageSeen,
+} from './message.schema';
 
 export const MESSAGES_REPOSITORY = Symbol('MESSAGES_REPOSITORY');
 export type MessageReactionRecord = { userId: string; emoji: string };
@@ -66,6 +72,9 @@ export interface MessagesRepository {
     viewerId: string,
     limit: number,
   ): Promise<MessageChanges>;
+  /** Answers whether they had not seen that far yet. It never goes back. */
+  markSeen(coupleId: string, userId: string, upTo: Date): Promise<boolean>;
+  seenUpTo(coupleId: string, userId: string): Promise<Date | undefined>;
 }
 
 function toStored(value: MessageDocument | Record<string, unknown>): StoredMessage {
@@ -223,6 +232,17 @@ export class InMemoryMessagesRepository implements MessagesRepository {
       }));
     return changesOf(entries, limit);
   }
+  private readonly seen = new Map<string, Date>();
+  async markSeen(coupleId: string, userId: string, upTo: Date) {
+    const key = `${coupleId}:${userId}`;
+    const before = this.seen.get(key);
+    if (before && before >= upTo) return false;
+    this.seen.set(key, upTo);
+    return true;
+  }
+  async seenUpTo(coupleId: string, userId: string) {
+    return this.seen.get(`${coupleId}:${userId}`);
+  }
 }
 
 const ERASED = () => ({
@@ -234,6 +254,8 @@ const ERASED = () => ({
 export class MongoMessagesRepository implements MessagesRepository {
   constructor(
     @InjectModel(Message.name, 'DATABASE_CONNECTION') private readonly model: Model<Message>,
+    @InjectModel(MessageSeen.name, 'DATABASE_CONNECTION')
+    private readonly seenModel: Model<MessageSeen>,
   ) {}
   async findByClientId(coupleId: string, senderUserId: string, clientMessageId: string) {
     const value = await this.model
@@ -344,5 +366,19 @@ export class MongoMessagesRepository implements MessagesRepository {
       })),
       limit,
     );
+  }
+  async markSeen(coupleId: string, userId: string, upTo: Date) {
+    const mark = () =>
+      this.seenModel.updateOne({ coupleId, userId }, { $max: { upTo } }, { upsert: true }).exec();
+    // Two phones of one person may make the first mark at the same moment.
+    const done = await mark().catch((error: { code?: number }) => {
+      if (error.code === 11000) return mark();
+      throw error;
+    });
+    return done.modifiedCount + done.upsertedCount > 0;
+  }
+  async seenUpTo(coupleId: string, userId: string) {
+    const value = await this.seenModel.findOne({ coupleId, userId }).lean().exec();
+    return value?.upTo;
   }
 }

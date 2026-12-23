@@ -244,4 +244,28 @@ describe('MessagesService', () => {
       }
     });
   });
+
+  it('tells how far the partner has seen the chat, and never goes back', async () => {
+    const { service, a, b, c, auth } = await setup();
+    const { message } = await service.send(auth(a), {
+      kind: 'chat',
+      content: 'hello',
+      clientMessageId: 'message-client-seen',
+    });
+    const at = message.createdAt.toISOString();
+    expect((await service.list(auth(a))).seenUpTo).toBeNull();
+    expect(await service.markSeen(auth(b), at)).toMatchObject({ upTo: at, isNew: true });
+    expect((await service.list(auth(a))).seenUpTo).toBe(at);
+    // My own phone being open says nothing about the partner, and another couple hears nothing.
+    expect((await service.list(auth(b))).seenUpTo).toBeNull();
+    expect((await service.list(auth(c))).seenUpTo).toBeNull();
+    expect(await service.markSeen(auth(b), at)).toMatchObject({ isNew: false });
+    expect(await service.markSeen(auth(b), '2020-01-01T00:00:00.000Z')).toMatchObject({
+      isNew: false,
+    });
+    expect((await service.list(auth(a))).seenUpTo).toBe(at);
+    // Nobody has seen what is not written yet.
+    const { upTo } = await service.markSeen(auth(b), '2999-01-01T00:00:00.000Z');
+    expect(new Date(upTo).getTime()).toBeLessThanOrEqual(Date.now());
+  });
 });

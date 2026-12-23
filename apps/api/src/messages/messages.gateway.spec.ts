@@ -57,6 +57,24 @@ describe('MessagesGateway', () => {
     expect(socket.join).toHaveBeenCalledWith(`couple:${connected.id}`);
   });
 
+  it('tells the partner that someone is typing, only from inside the couple room', () => {
+    const gateway = new MessagesGateway({} as JwtService, {} as CouplesService);
+    const emit = jest.fn();
+    const to = jest.fn(() => ({ emit }));
+    const client = (rooms: string[], userId?: string) =>
+      ({ data: { userId }, rooms: new Set(rooms), to }) as unknown as Parameters<
+        MessagesGateway['typing']
+      >[0];
+    const body = { coupleId: 'c1', typing: true };
+    expect(gateway.typing(client(['couple:c2'], 'u1'), body)).toEqual({ ok: false });
+    expect(gateway.typing(client(['couple:c1']), body)).toEqual({ ok: false });
+    expect(gateway.typing(client(['couple:c1'], 'u1'), { coupleId: 'c1' })).toEqual({ ok: false });
+    expect(emit).not.toHaveBeenCalled();
+    expect(gateway.typing(client(['couple:c1'], 'u1'), body)).toEqual({ ok: true });
+    expect(to).toHaveBeenCalledWith('couple:c1');
+    expect(emit).toHaveBeenCalledWith('message:typing', { ...body, userId: 'u1' });
+  });
+
   it('rejects handshakes without a valid access token', async () => {
     const couples = new CouplesService(
       new UsersService(new InMemoryUsersRepository()),

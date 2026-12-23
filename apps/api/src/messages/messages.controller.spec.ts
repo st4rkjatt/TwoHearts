@@ -87,4 +87,21 @@ describe('MessagesController edit, delete and clear', () => {
     expect(await errors(ClearMessagesDto, { scope: 'all', upTo: 'yesterday' })).toBe(2);
     expect(await errors(ListMessagesDto, { since: 'x' })).toBe(1);
   });
+
+  it('tells both phones of what was seen, once', async () => {
+    let isNew = true;
+    const { controller, sent } = setup({
+      markSeen: async () => ({ coupleId: 'c1', userId: 'a', upTo: 'then', isNew }),
+    });
+    await controller.seen(me, { upTo: 'then' });
+    isNew = false;
+    expect(await controller.seen(me, { upTo: 'then' })).toEqual({
+      success: true,
+      data: { upTo: 'then' },
+    });
+    expect(sent).toMatchObject([
+      { event: 'message:seen', payload: { coupleId: 'c1', userId: 'a', upTo: 'then' } },
+    ]);
+    expect(sent[0]!.rooms[0]).toContain('c1');
+  });
 });

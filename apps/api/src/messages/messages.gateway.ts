@@ -14,6 +14,7 @@ import type { Server, Socket } from 'socket.io';
 
 import { CouplesService } from '../couples/couples.service';
 import { AuthTokenPayload } from '../auth/auth.types';
+import { MessageRateLimiter } from './message-rate-limiter';
 import { StoredMessage } from './messages.repository';
 import { socketOptions } from './socket-origin';
 import { userRoom } from './socket-rooms';
@@ -83,6 +84,8 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     @Inject(forwardRef(() => CouplesService))
     private readonly couplesService: CouplesService,
   ) {}
+
+  private readonly typingLimit = new MessageRateLimiter(90, 60_000);
 
   afterInit(server: Server): void {
     server.use((client, next) => {
@@ -185,6 +188,32 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
       });
     }
     return { ok: true, coupleId: couple.id };
+  }
+
+  /** The dots on the partner's phone. Only that someone types, never what. */
+  @SubscribeMessage('message:typing')
+  typing(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() body?: { coupleId?: unknown; typing?: unknown },
+  ): { ok: boolean } {
+    const { userId } = client.data;
+    const coupleId = body?.coupleId;
+    if (!userId || typeof coupleId !== 'string' || typeof body?.typing !== 'boolean') {
+      return { ok: false };
+    }
+    // Being in the couple's room is what allows it: that was checked on couple:join.
+    if (!client.rooms.has(this.room(coupleId))) return { ok: false };
+    try {
+      this.typingLimit.assertAllowed(userId);
+    } catch {
+      return { ok: false };
+    }
+    client.to(this.room(coupleId)).emit('message:typing', {
+      coupleId,
+      userId,
+      typing: body.typing,
+    });
+    return { ok: true };
   }
 
   @SubscribeMessage('drawing:join')
@@ -393,6 +422,11 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
 
   broadcastBurst(payload: { coupleId: string; id: string; userId: string }): void {
     this.server?.to(this.room(payload.coupleId)).emit('message:burst', payload);
+  }
+
+  /** Someone has seen the chat up to a moment: the eye on the other's messages lights up. */
+  broadcastSeen(payload: { coupleId: string; userId: string; upTo: string }): void {
+    this.server?.to(this.room(payload.coupleId)).emit('message:seen', payload);
   }
 
   /** Gone for both, or (with `onlyFor`) from the phones of the one who took it off their side. */

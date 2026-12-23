@@ -48,6 +48,16 @@ export class Message {
   @Prop({ type: Date }) deletedAt?: Date;
 }
 
+/** Up to when someone has seen the chat: one small mark for each, not one on every message. */
+@Schema({ collection: 'message_seen' })
+export class MessageSeen {
+  @Prop({ required: true }) coupleId!: string;
+  @Prop({ required: true }) userId!: string;
+  @Prop({ type: Date, required: true }) upTo!: Date;
+}
+export const MessageSeenSchema = SchemaFactory.createForClass(MessageSeen);
+MessageSeenSchema.index({ coupleId: 1, userId: 1 }, { unique: true });
+
 export const MessageSchema = SchemaFactory.createForClass(Message);
 MessageSchema.index({ coupleId: 1, createdAt: -1, _id: -1 });
 MessageSchema.index({ coupleId: 1, updatedAt: -1 });

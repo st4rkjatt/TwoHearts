@@ -4,7 +4,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { AuthModule } from '../auth/auth.module';
 import { CouplesModule } from '../couples/couples.module';
 import { NotificationsModule } from '../notifications/notifications.module';
-import { Message, MessageSchema } from './message.schema';
+import { Message, MessageSchema, MessageSeen, MessageSeenSchema } from './message.schema';
 import {
   InMemoryMessagesRepository,
   MongoMessagesRepository,
@@ -19,7 +19,10 @@ import { MessagesService } from './messages.service';
 const mongoImports = process.env.MONGO_URI
   ? [
       MongooseModule.forFeature(
-        [{ name: Message.name, schema: MessageSchema }],
+        [
+          { name: Message.name, schema: MessageSchema },
+          { name: MessageSeen.name, schema: MessageSeenSchema },
+        ],
         'DATABASE_CONNECTION',
       ),
     ]

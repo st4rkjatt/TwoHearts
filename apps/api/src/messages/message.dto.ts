@@ -65,6 +65,11 @@ export class ClearMessagesDto {
   @IsISO8601() @MaxLength(40) upTo!: string;
 }
 
+export class SeenMessagesDto {
+  /** When the last message that was on the screen was written. */
+  @IsISO8601() @MaxLength(40) upTo!: string;
+}
+
 export class SetReactionDto {
   @IsOptional() @IsIn(['❤️', '😂', '🥰', '✨', '👍', '😢']) emoji?: string;
 }

@@ -26,6 +26,7 @@ import {
   EditMessageDto,
   ListMessagesDto,
   SearchMessagesDto,
+  SeenMessagesDto,
   SendFileDto,
   SendMessageDto,
   SetReactionDto,
@@ -173,6 +174,14 @@ export class MessagesController {
       // The old words in the inbox must not fail the edit.
     }
     return { success: true, data: { message } };
+  }
+
+  @Post('seen')
+  @HttpCode(200)
+  async seen(@CurrentUser() user: AuthenticatedRequestUser, @Body() input: SeenMessagesDto) {
+    const { isNew, ...seen } = await this.messages.markSeen(user, input.upTo);
+    if (isNew) this.gateway.broadcastSeen(seen);
+    return { success: true, data: { upTo: seen.upTo } };
   }
 
   @Post('clear')
