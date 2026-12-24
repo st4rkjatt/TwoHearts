@@ -9,6 +9,7 @@ import { CouplesModule } from './couples/couples.module';
 import { MessagesModule } from './messages/messages.module';
 import { DrawingsModule } from './drawings/drawings.module';
 import { NotificationsModule } from './notifications/notifications.module';
+import { MoodDaysModule } from './mood-days/mood-days.module';
 import { TalkModule } from './talk/talk.module';
 
 @Module({
@@ -25,6 +26,7 @@ import { TalkModule } from './talk/talk.module';
     DrawingsModule,
     NotificationsModule,
     TalkModule,
+    MoodDaysModule,
   ],
 })
 export class AppModule {}

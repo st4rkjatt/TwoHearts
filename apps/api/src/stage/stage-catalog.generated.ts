@@ -45,6 +45,7 @@ export const STAGE_ACTION_SECONDS = {
   surprised: 2.5,
   pout: 3,
   wave: 3,
+  sorry: 7,
   comfort: 4,
   hold_hands: 8,
   hug: 6,

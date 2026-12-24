@@ -502,6 +502,11 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     this.server?.to(this.room(coupleId)).emit('mood:updated', payload);
   }
 
+  /** Someone said how their day is. */
+  broadcastMoodDay(coupleId: string, payload: { userId: string; day: string; mood: string }): void {
+    this.server?.to(this.room(coupleId)).emit('mood:day', payload);
+  }
+
   broadcastCoupleInteraction(
     coupleId: string,
     payload: {
