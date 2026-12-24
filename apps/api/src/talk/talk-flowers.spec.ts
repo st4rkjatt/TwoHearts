@@ -2,7 +2,7 @@ import { InMemoryCouplesRepository } from '../couples/couples.repository';
 import { CouplesService } from '../couples/couples.service';
 import { InMemoryUsersRepository } from '../users/users.repository';
 import { UsersService } from '../users/users.service';
-import { parsePickUpFlower, PICKUP_MOMENT_MS } from './talk-flowers';
+import { GIFTS, parsePickUpFlower, parseSendFlower, PICKUP_MOMENT_MS } from './talk-flowers';
 import { TalkPresenceService } from './talk-presence.service';
 import { InMemoryTalkSessionsRepository, RECENT_ACTIONS } from './talk-sessions.repository';
 import { PublicTalkState, TalkService } from './talk.service';
@@ -337,4 +337,24 @@ describe('sending something else', () => {
     }
     expect(await t.waiting(t.priya.id)).toBeUndefined();
   });
+});
+
+it('takes everything the app can send, and nothing else', () => {
+  const sent = (item: unknown) =>
+    parseSendFlower({ clientActionId: action(), coupleId: 'couple-000000000001', item })?.item;
+  for (const item of Object.keys(GIFTS)) expect(sent(item)).toBe(item);
+  for (const item of [
+    'maggi',
+    'momos',
+    'burger',
+    'icecream',
+    'teddy',
+    'letter',
+    'balloon',
+    'pillow',
+    'sorry',
+  ]) {
+    expect(Object.keys(GIFTS)).toContain(item);
+  }
+  expect(sent('car')).toBeUndefined();
 });

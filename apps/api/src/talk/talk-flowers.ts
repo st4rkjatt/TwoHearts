@@ -10,6 +10,15 @@ export const GIFTS = {
   biscuits: 'biscuits',
   cake: 'a cake',
   chocolates: 'chocolates',
+  maggi: 'maggi',
+  momos: 'momos',
+  burger: 'a burger',
+  icecream: 'an ice cream',
+  teddy: 'a teddy',
+  letter: 'a love letter',
+  balloon: 'a heart balloon',
+  pillow: 'a cheeky pillow',
+  sorry: 'a “sorry” ice cream',
 } as const;
 export type Gift = keyof typeof GIFTS;
 
