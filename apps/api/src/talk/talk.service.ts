@@ -26,9 +26,11 @@ import {
 } from './talk-moments';
 import { SetPostureInput, toPublicPostures } from './talk-postures';
 import {
+  GIFTS,
   PickUpFlowerInput,
   PublicPickedUpFlower,
   PublicTalkFlower,
+  SendFlowerInput,
   toPublicFlowers,
   toPublicPickUps,
 } from './talk-flowers';
@@ -92,7 +94,7 @@ export interface PublicTalkState {
   /** Roses picked up a moment ago, by user id. */
   pickedUp: Record<string, PublicPickedUpFlower>;
   /** Who stands or lies down, by user id; missing while everyone sits. */
-  postures?: Record<string, 'stand' | 'lie' | 'chai'>;
+  postures?: Record<string, 'stand' | 'lie' | 'chai' | 'work'>;
   /** Moments still playing (a smile, a wave), by user id; missing when none is. */
   moments?: Record<string, PublicTalkMoment>;
   /** Asking for a Together moment in the visit they are together in, or how that went; missing otherwise. */
@@ -285,8 +287,8 @@ export class TalkService implements OnModuleInit {
     return toPublicFeeling(feelings[couple.partner.id], new Date()) && couple.partner.id;
   }
 
-  /** A rose in the partner's room. It waits there, however long they are away. */
-  sendFlower(userId: string, input: TalkActionInput): Promise<TalkActionResult> {
+  /** A gift in the partner's delivery box. It waits there, however long they are away. */
+  sendFlower(userId: string, input: SendFlowerInput): Promise<TalkActionResult> {
     return this.act(
       userId,
       input,
@@ -294,7 +296,7 @@ export class TalkService implements OnModuleInit {
         this.sessions.sendFlower({
           coupleId: input.coupleId,
           recipientId,
-          flower: { id: input.clientActionId, sentAt: new Date() },
+          flower: { id: input.clientActionId, sentAt: new Date(), item: input.item },
         }),
       'FLOWER_WAITING',
     );
@@ -313,12 +315,14 @@ export class TalkService implements OnModuleInit {
     }
     // A send that comes again may be about a rose that was picked up long ago.
     const session = await this.sessions.ensure(coupleId);
-    if (session.flowers[recipientId]?.id !== flowerId) return undefined;
+    const flower = session.flowers[recipientId];
+    if (flower?.id !== flowerId) return undefined;
     const told = await this.notifications.notifyRose({
       recipientUserId: recipientId,
       actorUserId: userId,
       coupleId,
       flowerId,
+      what: GIFTS[flower.item ?? 'rose'],
     });
     if (!told.created) return undefined;
     const { avatarLook } = await this.usersService.findById(userId);
@@ -429,7 +433,16 @@ export class TalkService implements OnModuleInit {
     return this.act(
       userId,
       input,
-      () => this.sessions.pickUpFlower({ ...input, userId, at: new Date() }),
+      async () => {
+        const waiting = (await this.sessions.ensure(input.coupleId)).flowers[userId];
+        const item = waiting?.id === input.flowerId ? waiting.item : undefined;
+        return this.sessions.pickUpFlower({
+          ...input,
+          userId,
+          at: new Date(),
+          ...(item ? { item } : {}),
+        });
+      },
       'FLOWER_GONE',
     );
   }

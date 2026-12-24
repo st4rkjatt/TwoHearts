@@ -109,7 +109,7 @@ afterEach(() => jest.useRealTimers());
 
 describe('out of Talk during a visit (T5.8)', () => {
   it.each(['priya', 'aman'] as const)(
-    'ends it a minute after %s left, on both phones, with nobody doing anything',
+    'ends it five minutes after %s left, on both phones, with nobody doing anything',
     async (who) => {
       const { t } = await together();
       for (const place of ['app', 'gone'] as const) {
@@ -275,7 +275,7 @@ describe('when a visit ends by itself', () => {
     ).toBeUndefined();
   });
 
-  it('is a minute after the first who left, counted from "Come in" at the earliest', () => {
+  it('is five minutes after the first who left, counted from "Come in" at the earliest', () => {
     expect(leftByItself(visit, { priya: at(20_000) })).toEqual(at(20_000 + AWAY_MS));
     expect(leftByItself(visit, { aman: at(40_000), priya: at(30_000) })).toEqual(
       at(30_000 + AWAY_MS),

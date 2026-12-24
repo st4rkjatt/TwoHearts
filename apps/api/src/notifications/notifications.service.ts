@@ -282,12 +282,14 @@ export class NotificationsService {
     return { ...result, unreadCount, actorName, eventId, body };
   }
 
-  /** A rose that waits in Talk. Told once per rose, however often the phone asks. */
+  /** A gift (a rose, tea, a cake) that waits in Talk. Told once per gift, however often the phone asks. */
   async notifyRose(params: {
     recipientUserId: string;
     actorUserId: string;
     coupleId: string;
     flowerId: string;
+    /** "a rose", "tea". */
+    what?: string;
   }) {
     const actorName = await this.actorLabel(params.actorUserId);
     const body = 'It is waiting in your room in Talk.';
@@ -296,7 +298,7 @@ export class NotificationsService {
       coupleId: params.coupleId,
       actorUserId: params.actorUserId,
       kind: 'interaction',
-      title: `${actorName} sent you a rose`,
+      title: `${actorName} sent you ${params.what ?? 'a rose'}`,
       body,
       // An app without Talk opens Home; a newer one sees the interaction and opens Talk.
       targetRoute: '/home',

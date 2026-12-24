@@ -91,7 +91,7 @@ describe('sending a rose', () => {
     for (const { event, payload } of t.sent) {
       expect(event).toBe('talk:state');
       expect(payload.flowers).toEqual({
-        [t.priya.id]: { id, sentAt: '2026-12-01T10:00:00.000Z' },
+        [t.priya.id]: { id, sentAt: '2026-12-01T10:00:00.000Z', item: 'rose' },
       });
     }
   });
@@ -169,7 +169,7 @@ describe('picking a rose up', () => {
     for (const { payload } of t.sent) {
       expect(payload.flowers).toEqual({});
       expect(payload.pickedUp).toEqual({
-        [t.priya.id]: { id, at: '2026-12-01T10:00:00.000Z' },
+        [t.priya.id]: { id, at: '2026-12-01T10:00:00.000Z', item: 'rose' },
       });
     }
   });
@@ -316,5 +316,25 @@ describe('what a phone may ask for', () => {
     jest.spyOn(t.sessions, 'sendFlower').mockRejectedValueOnce(new Error('db down'));
     expect(await t.send(t.aman.id)).toEqual({ ok: false, code: 'TRY_AGAIN' });
     expect(t.sent).toEqual([]);
+  });
+});
+
+describe('sending something else', () => {
+  it('keeps what it is, waiting and picked up', async () => {
+    const t = await build();
+    await t.send(t.aman.id, { item: 'tea' });
+    const id = (await t.waiting(t.priya.id))!;
+    expect((await t.session(t.priya.id)).flowers[t.priya.id]).toMatchObject({ id, item: 'tea' });
+    t.sent.length = 0;
+    expect(await t.pickUp(t.priya.id, id)).toMatchObject({ ok: true });
+    expect(t.sent[0]!.payload.pickedUp[t.priya.id]).toMatchObject({ id, item: 'tea' });
+  });
+
+  it('refuses what cannot be sent', async () => {
+    const t = await build();
+    for (const item of ['car', 'toString', 7, false, {}]) {
+      expect(await t.send(t.aman.id, { item })).toMatchObject({ ok: false });
+    }
+    expect(await t.waiting(t.priya.id)).toBeUndefined();
   });
 });

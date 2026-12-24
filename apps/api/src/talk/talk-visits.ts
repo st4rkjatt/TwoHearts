@@ -16,8 +16,11 @@ export const ENTER_MS = 7000;
 export const LEAVE_MS = 13_000;
 /** How long a phone may still be told how a knock ended. Later it is simply over. */
 export const ENDED_MOMENT_MS = 10_000;
-/** Out of Talk this long (app closed, in the background, no connection), a visit ends (T5.8). */
-export const AWAY_MS = 60_000;
+/**
+ * Out of Talk this long (app closed, in the background, no connection), a visit ends (T5.8). Short of that nobody
+ * walks home by themselves: the guest goes, or the host sends them off.
+ */
+export const AWAY_MS = 5 * 60_000;
 
 /**
  * The couple's last visit. Only what people did is stored; what time alone changes (a knock that

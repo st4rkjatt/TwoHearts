@@ -17,7 +17,7 @@ import { parseTalkAction, TalkActionInput } from './talk-actions';
 import { parseKeepFeeling, parseSetFeeling } from './talk-feelings';
 import { parseAnswerMoment, parseAskMoment, parsePlayMoment } from './talk-moments';
 import { parseSetPosture } from './talk-postures';
-import { parsePickUpFlower } from './talk-flowers';
+import { parsePickUpFlower, parseSendFlower } from './talk-flowers';
 import { TalkPresence, TalkPresenceService } from './talk-presence.service';
 import { TalkActionResult, TalkService } from './talk.service';
 import { parseVisitAction, parseVisitAnswer } from './talk-visits';
@@ -211,7 +211,7 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     @ConnectedSocket() client: TalkSocket,
     @MessageBody() body: unknown,
   ): Promise<ActionReply> {
-    const input = parseTalkAction(body);
+    const input = parseSendFlower(body);
     const reply = await this.act(client, this.flowerLimit, input, (userId, action) =>
       this.talk.sendFlower(userId, action),
     );

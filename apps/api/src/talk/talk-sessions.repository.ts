@@ -63,6 +63,8 @@ export interface FlowerPickUp {
   userId: string;
   clientActionId: string;
   flowerId: string;
+  /** What it is, as it was sent; it never changes for one id. */
+  item?: PickedUpFlower['item'];
   at: Date;
 }
 
@@ -210,14 +212,14 @@ export class InMemoryTalkSessionsRepository implements TalkSessionsRepository {
     return { session: toStored(session), done: seen || free };
   }
 
-  async pickUpFlower({ coupleId, userId, clientActionId, flowerId, at }: FlowerPickUp) {
+  async pickUpFlower({ coupleId, userId, clientActionId, flowerId, at, item }: FlowerPickUp) {
     const session = this.sessions.get(coupleId);
     if (!session) return undefined;
     const seen = session.recentActions.includes(clientActionId);
     const waiting = session.flowers[userId]?.id === flowerId;
     if (!seen && waiting) {
       delete session.flowers[userId];
-      session.pickedUp[userId] = { id: flowerId, at };
+      session.pickedUp[userId] = { id: flowerId, at, ...(item ? { item } : {}) };
       this.count(session, clientActionId);
     }
     return { session: toStored(session), done: seen || waiting };
@@ -388,7 +390,7 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
     return { session, done: seen || wasSent(session, recipientId, flower) };
   }
 
-  async pickUpFlower({ coupleId, userId, clientActionId, flowerId, at }: FlowerPickUp) {
+  async pickUpFlower({ coupleId, userId, clientActionId, flowerId, at, item }: FlowerPickUp) {
     assertFieldName(userId);
     const waiting = `flowers.${userId}`;
     const changed = await this.model
@@ -396,7 +398,7 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
         { coupleId, recentActions: { $ne: clientActionId }, [`${waiting}.id`]: flowerId },
         {
           $unset: { [waiting]: 1 },
-          $set: { [`pickedUp.${userId}`]: { id: flowerId, at } },
+          $set: { [`pickedUp.${userId}`]: { id: flowerId, at, ...(item ? { item } : {}) } },
           ...counted(clientActionId),
         },
         { new: true },
