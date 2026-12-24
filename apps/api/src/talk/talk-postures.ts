@@ -2,9 +2,9 @@ import { parseTalkAction, TalkActionInput } from './talk-actions';
 
 /**
  * How each person rests in their Talk room: on the seat (the default), standing, in bed, having chai on the
- * seat, or working at the desk's laptop. Both phones draw it; a phone that does not know a posture yet shows the person seated.
+ * seat, working at the desk's laptop, or cooking at the stove. Both phones draw it; a phone that does not know a posture yet shows the person seated.
  */
-export const talkPostures = ['sit', 'stand', 'lie', 'chai', 'work'] as const;
+export const talkPostures = ['sit', 'stand', 'lie', 'chai', 'work', 'cook'] as const;
 export type TalkPosture = (typeof talkPostures)[number];
 
 export function isTalkPosture(value: unknown): value is TalkPosture {

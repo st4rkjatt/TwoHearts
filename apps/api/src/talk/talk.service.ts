@@ -94,7 +94,7 @@ export interface PublicTalkState {
   /** Roses picked up a moment ago, by user id. */
   pickedUp: Record<string, PublicPickedUpFlower>;
   /** Who stands or lies down, by user id; missing while everyone sits. */
-  postures?: Record<string, 'stand' | 'lie' | 'chai' | 'work'>;
+  postures?: Record<string, 'stand' | 'lie' | 'chai' | 'work' | 'cook'>;
   /** Moments still playing (a smile, a wave), by user id; missing when none is. */
   moments?: Record<string, PublicTalkMoment>;
   /** Asking for a Together moment in the visit they are together in, or how that went; missing otherwise. */
