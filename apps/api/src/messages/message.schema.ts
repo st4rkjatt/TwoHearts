@@ -32,6 +32,8 @@ export class Message {
   @Prop({ required: true, index: true }) senderUserId!: string;
   @Prop({ required: true, enum: ['chat', 'love-note'] }) kind!: MessageKind;
   @Prop({ required: true, maxlength: 2000 }) content!: string;
+  /** The words, closed on the writer's phone: only the two phones can open them. */
+  @Prop({ type: String, maxlength: 20_000 }) sealed?: string;
   @Prop({ required: true, maxlength: 64 }) clientMessageId!: string;
   @Prop({
     type: [{ userId: { type: String, required: true }, emoji: { type: String, required: true } }],

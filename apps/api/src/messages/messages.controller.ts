@@ -6,6 +6,7 @@ import {
   HttpCode,
   Patch,
   Post,
+  Put,
   Query,
   UseGuards,
   Param,
@@ -29,6 +30,7 @@ import {
   SeenMessagesDto,
   SendFileDto,
   SendMessageDto,
+  SetChatKeyDto,
   SetReactionDto,
 } from './message.dto';
 import { MessagesGateway } from './messages.gateway';
@@ -55,6 +57,18 @@ export class MessagesController {
   @Get('search')
   async search(@CurrentUser() user: AuthenticatedRequestUser, @Query() query: SearchMessagesDto) {
     return { success: true, data: { messages: await this.messages.search(user, query.q) } };
+  }
+
+  @Get('keys')
+  async keys(@CurrentUser() user: AuthenticatedRequestUser) {
+    return { success: true, data: await this.messages.chatKeys(user) };
+  }
+
+  @Put('key')
+  async setKey(@CurrentUser() user: AuthenticatedRequestUser, @Body() input: SetChatKeyDto) {
+    const { isNew, ...key } = await this.messages.setChatKey(user, input.publicKey);
+    if (isNew) this.gateway.broadcastChatKey(key);
+    return { success: true, data: await this.messages.chatKeys(user) };
   }
 
   @Get(':id/file')
@@ -105,7 +119,8 @@ export class MessagesController {
             coupleId: result.message.coupleId,
             messageId: result.message.id,
             kind: result.message.kind,
-            content: result.message.content,
+            // The inbox and the push say that something came, never sealed words.
+            content: result.message.sealed ? '' : result.message.content,
           });
           if (created.created) {
             this.gateway.broadcastNotification(recipientUserId, {
@@ -141,7 +156,7 @@ export class MessagesController {
           coupleId: message.coupleId,
           messageId: message.id,
           emoji: input.emoji,
-          messageContent: message.content,
+          messageContent: message.sealed ? '' : message.content,
         });
         if (created.created) {
           this.gateway.broadcastNotification(message.senderUserId, {
@@ -162,14 +177,17 @@ export class MessagesController {
     @Param('id') id: string,
     @Body() input: EditMessageDto,
   ) {
-    const message = await this.messages.edit(user, id, input.content);
+    const message = await this.messages.edit(user, id, input.content, input.sealed);
     this.gateway.broadcastUpdated(
       message.coupleId,
       message,
       await this.messages.hiddenFor(message.id),
     );
     try {
-      await this.notifications.updateMessageNotification(message.id, message.content);
+      await this.notifications.updateMessageNotification(
+        message.id,
+        message.sealed ? 'Open Chat to read it' : message.content,
+      );
     } catch {
       // The old words in the inbox must not fail the edit.
     }

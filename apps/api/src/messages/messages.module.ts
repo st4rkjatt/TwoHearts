@@ -4,6 +4,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { AuthModule } from '../auth/auth.module';
 import { CouplesModule } from '../couples/couples.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { CHAT_KEYS, ChatKey, ChatKeySchema, InMemoryChatKeys, MongoChatKeys } from './chat-keys';
 import { Message, MessageSchema, MessageSeen, MessageSeenSchema } from './message.schema';
 import {
   InMemoryMessagesRepository,
@@ -22,6 +23,7 @@ const mongoImports = process.env.MONGO_URI
         [
           { name: Message.name, schema: MessageSchema },
           { name: MessageSeen.name, schema: MessageSeenSchema },
+          { name: ChatKey.name, schema: ChatKeySchema },
         ],
         'DATABASE_CONNECTION',
       ),
@@ -54,6 +56,13 @@ const mongoImports = process.env.MONGO_URI
       provide: MESSAGE_FILES,
       inject: [InMemoryMessageFiles, ...(process.env.MONGO_URI ? [MongoMessageFiles] : [])],
       useFactory: (memory: InMemoryMessageFiles, mongo?: MongoMessageFiles) => mongo ?? memory,
+    },
+    InMemoryChatKeys,
+    ...(process.env.MONGO_URI ? [MongoChatKeys] : []),
+    {
+      provide: CHAT_KEYS,
+      inject: [InMemoryChatKeys, ...(process.env.MONGO_URI ? [MongoChatKeys] : [])],
+      useFactory: (memory: InMemoryChatKeys, mongo?: MongoChatKeys) => mongo ?? memory,
     },
     { provide: MessageRateLimiter, useFactory: () => new MessageRateLimiter() },
     MessagesService,

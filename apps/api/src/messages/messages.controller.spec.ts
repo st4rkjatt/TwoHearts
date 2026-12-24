@@ -47,6 +47,19 @@ describe('MessagesController edit, delete and clear', () => {
     expect((await notifications.listInbox('b')).notifications[0]!.body).toBe('new words');
   });
 
+  it('says that something came, never sealed words', async () => {
+    const sealed = { ...message, content: 'Update the app', sealed: 'closed', kind: 'chat' };
+    const { controller, notifications, sent } = setup({
+      send: async () => ({ created: true, message: sealed }),
+    });
+    Object.assign(controller, { couples: { getMyCouple: async () => ({ partner: { id: 'b' } }) } });
+    await controller.send(me, {} as never);
+    expect((await notifications.listInbox('b')).notifications[0]!.body).toBe(
+      'Open Chat to read it',
+    );
+    expect(sent[0]).toMatchObject({ event: 'message:created', payload: { sealed: 'closed' } });
+  });
+
   it('tells only my phones when it is off my side, and both when it is gone for both', async () => {
     const { controller, notifications, notify, sent } = setup({
       remove: async () => ({ coupleId: 'c1', id: 'm1' }),

@@ -19,6 +19,7 @@ export type StoredMessage = {
   senderUserId: string;
   kind: MessageKind;
   content: string;
+  sealed?: string;
   clientMessageId: string;
   reactions: MessageReactionRecord[];
   createdAt: Date;
@@ -52,7 +53,7 @@ export interface MessagesRepository {
   setReaction(id: string, userId: string, emoji?: string): Promise<StoredMessage | undefined>;
   /** Who took it off their own side. Never sent to anyone: the partner is not told. */
   hiddenFor(id: string): Promise<string[]>;
-  edit(id: string, content: string): Promise<StoredMessage | undefined>;
+  edit(id: string, content: string, sealed?: string): Promise<StoredMessage | undefined>;
   hide(id: string, userId: string): Promise<void>;
   /** Erases it for both. */
   erase(id: string): Promise<void>;
@@ -85,6 +86,7 @@ function toStored(value: MessageDocument | Record<string, unknown>): StoredMessa
     senderUserId: String(raw.senderUserId),
     kind: raw.kind as MessageKind,
     content: String(raw.content),
+    ...(raw.sealed ? { sealed: String(raw.sealed) } : {}),
     clientMessageId: String(raw.clientMessageId),
     reactions: Array.isArray(raw.reactions)
       ? raw.reactions.map((entry) => ({
@@ -185,10 +187,10 @@ export class InMemoryMessagesRepository implements MessagesRepository {
   async hiddenFor(id: string) {
     return [...(this.hidden.get(id) ?? [])];
   }
-  async edit(id: string, content: string) {
+  async edit(id: string, content: string, sealed?: string) {
     const message = this.messages.get(id);
     if (!message || message.deletedAt) return undefined;
-    return this.put({ ...message, content, editedAt: new Date() });
+    return this.put({ ...message, content, sealed, editedAt: new Date() });
   }
   async hide(id: string, userId: string) {
     const message = this.messages.get(id);
@@ -201,6 +203,7 @@ export class InMemoryMessagesRepository implements MessagesRepository {
     if (!message) return;
     const erased = { ...message, content: '', reactions: [], deletedAt: new Date() };
     delete erased.attachment;
+    delete erased.sealed;
     this.put(erased);
   }
   private upTo(coupleId: string, upTo: Date) {
@@ -221,7 +224,7 @@ export class InMemoryMessagesRepository implements MessagesRepository {
   }
   async search(coupleId: string, words: string, viewerId: string, limit: number) {
     const all = await this.list(coupleId, Infinity, undefined, undefined, viewerId);
-    return all.filter((m) => matcher(words).test(m.content)).slice(0, limit);
+    return all.filter((m) => !m.sealed && matcher(words).test(m.content)).slice(0, limit);
   }
   async changedSince(coupleId: string, since: Date, viewerId: string, limit: number) {
     const entries = [...this.messages.values()]
@@ -247,7 +250,7 @@ export class InMemoryMessagesRepository implements MessagesRepository {
 
 const ERASED = () => ({
   $set: { content: '', reactions: [], deletedAt: new Date() },
-  $unset: { attachment: 1 },
+  $unset: { attachment: 1, sealed: 1 },
 });
 
 @Injectable()
@@ -308,11 +311,11 @@ export class MongoMessagesRepository implements MessagesRepository {
     const value = await this.model.findById(id, { hiddenFor: 1 }).lean().exec();
     return (value?.hiddenFor ?? []).map(String);
   }
-  async edit(id: string, content: string) {
+  async edit(id: string, content: string, sealed?: string) {
     const value = await this.model
       .findOneAndUpdate(
         { _id: id, deletedAt: null },
-        { $set: { content, editedAt: new Date() } },
+        { $set: { content, editedAt: new Date(), ...(sealed ? { sealed } : {}) } },
         { returnDocument: 'after' },
       )
       .lean()
@@ -344,7 +347,14 @@ export class MongoMessagesRepository implements MessagesRepository {
   }
   async search(coupleId: string, words: string, viewerId: string, limit: number) {
     const values = await this.model
-      .find({ coupleId, deletedAt: null, hiddenFor: { $ne: viewerId }, content: matcher(words) })
+      .find({
+        coupleId,
+        deletedAt: null,
+        hiddenFor: { $ne: viewerId },
+        // Sealed ones are searched on the phone.
+        sealed: null,
+        content: matcher(words),
+      })
       .sort({ createdAt: -1, _id: -1 })
       .limit(limit)
       .maxTimeMS(5_000)

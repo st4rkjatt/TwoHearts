@@ -10,6 +10,8 @@ import {
   MinLength,
 } from 'class-validator';
 
+import { MAX_SEALED, PUBLIC_KEY, SEALED } from './chat-keys';
+
 export class SendMessageDto {
   @IsIn(['chat', 'love-note']) kind!: 'chat' | 'love-note';
   @IsString()
@@ -20,6 +22,12 @@ export class SendMessageDto {
   @IsString() @Matches(/^[A-Za-z0-9_-]{16,64}$/) clientMessageId!: string;
   /** The couple it was written for, so a late retry cannot reach a later partner. */
   @IsOptional() @IsString() @MinLength(1) @MaxLength(64) coupleId?: string;
+  /** With it the content is only what an older app shows. */
+  @IsOptional() @IsString() @MaxLength(MAX_SEALED) @Matches(SEALED) sealed?: string;
+}
+
+export class SetChatKeyDto {
+  @IsString() @Matches(PUBLIC_KEY) publicKey!: string;
 }
 
 export class ListMessagesDto {
@@ -35,6 +43,7 @@ export class EditMessageDto {
   @MaxLength(2000)
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   content!: string;
+  @IsOptional() @IsString() @MaxLength(MAX_SEALED) @Matches(SEALED) sealed?: string;
 }
 
 export class SearchMessagesDto {
@@ -51,6 +60,8 @@ export class SendFileDto {
   @IsIn(['voice', 'image', 'file']) type!: 'voice' | 'image' | 'file';
   @IsOptional() @IsString() @MaxLength(200) name?: string;
   @IsOptional() @IsNumberString() @MaxLength(6) seconds?: string;
+  /** What the file is and the key it was closed with. */
+  @IsOptional() @IsString() @MaxLength(MAX_SEALED) @Matches(SEALED) sealed?: string;
 }
 
 export type RemoveScope = 'me' | 'both';

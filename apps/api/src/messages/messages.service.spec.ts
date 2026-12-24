@@ -6,6 +6,7 @@ import { InMemoryCouplesRepository } from '../couples/couples.repository';
 import { CouplesService } from '../couples/couples.service';
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { InMemoryMessagesRepository } from './messages.repository';
+import { InMemoryChatKeys, SEALED_TEXT } from './chat-keys';
 import { InMemoryMessageFiles } from './message-files';
 import { MessageRateLimiter } from './message-rate-limiter';
 import { MessagesService } from './messages.service';
@@ -20,6 +21,7 @@ describe('MessagesService', () => {
       repository,
       new MessageRateLimiter(maxMessages),
       new InMemoryMessageFiles(),
+      new InMemoryChatKeys(),
     );
     const create = (email: string, displayName: string) =>
       users.create({ email, passwordHash: 'test-hash', displayName, city: 'Test City' });
@@ -267,5 +269,86 @@ describe('MessagesService', () => {
     // Nobody has seen what is not written yet.
     const { upTo } = await service.markSeen(auth(b), '2999-01-01T00:00:00.000Z');
     expect(new Date(upTo).getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  describe('sealed messages', () => {
+    const key = (letter: string) => `${letter.repeat(43)}=`;
+    const seal = (from: string, to: string, words = 'c2VhbGVk') =>
+      `1.${from}.${to}.${'n'.repeat(32)}.${words}`;
+    const write = (sealed: string, id = 'message-client-seal') => ({
+      kind: 'chat' as const,
+      content: 'must never be kept',
+      clientMessageId: id,
+      sealed,
+    });
+    const ready = async () => {
+      const all = await setup();
+      await all.service.setChatKey(all.auth(all.a), key('A'));
+      await all.service.setChatKey(all.auth(all.b), key('B'));
+      return all;
+    };
+
+    it('tells each their partner’s key only, and when it is a new one', async () => {
+      const { service, a, b, c, auth } = await setup();
+      expect(await service.chatKeys(auth(a))).toEqual({ mine: null, partner: null });
+      expect(await service.setChatKey(auth(a), key('A'))).toMatchObject({ isNew: true });
+      expect(await service.setChatKey(auth(a), key('A'))).toMatchObject({ isNew: false });
+      expect(await service.chatKeys(auth(b))).toEqual({ mine: null, partner: key('A') });
+      expect(await service.chatKeys(auth(c))).toEqual({ mine: null, partner: null });
+    });
+
+    it('keeps only the sealed words, and finds or shows nothing of them', async () => {
+      const { service, a, b, auth } = await ready();
+      const { message } = await service.send(auth(a), write(seal(key('A'), key('B'))));
+      expect(message).toMatchObject({ content: SEALED_TEXT, sealed: seal(key('A'), key('B')) });
+      const page = await service.list(auth(b));
+      expect(JSON.stringify(page)).not.toContain('must never be kept');
+      expect(page.messages[0]!.sealed).toBe(message.sealed);
+      expect(await service.search(auth(b), 'Update')).toEqual([]);
+      await service.remove(auth(a), message.id, 'both');
+      expect(JSON.stringify(await service.list(auth(b)))).not.toContain('c2VhbGVk');
+    });
+
+    it('refuses one that the partner could not open', async () => {
+      const { service, a, b, auth } = await ready();
+      await service.setChatKey(auth(b), key('C'));
+      const old = service.send(auth(a), write(seal(key('A'), key('B'))));
+      await expect(old).rejects.toMatchObject({ status: 409 });
+      expect(await service.send(auth(a), write(seal(key('A'), key('C'))))).toMatchObject({
+        created: true,
+      });
+    });
+
+    it('edits sealed words only with sealed words', async () => {
+      const { service, a, auth } = await ready();
+      const { message } = await service.send(auth(a), write(seal(key('A'), key('B'))));
+      await expect(service.edit(auth(a), message.id, 'open words')).rejects.toMatchObject({
+        status: 400,
+      });
+      const next = seal(key('A'), key('B'), 'bmV4dA==');
+      expect(await service.edit(auth(a), message.id, 'open words', next)).toMatchObject({
+        content: SEALED_TEXT,
+        sealed: next,
+        editedAt: expect.any(Date),
+      });
+    });
+
+    it('knows neither the name nor the kind of a sealed file', async () => {
+      const { service, a, auth } = await ready();
+      const { message } = await service.sendFile(
+        auth(a),
+        {
+          clientMessageId: 'message-client-file',
+          type: 'image',
+          name: 'us.jpg',
+          sealed: seal(key('A'), key('B')),
+        },
+        { buffer: Buffer.from('closed'), mimetype: 'image/jpeg', size: 6 },
+      );
+      expect(message).toMatchObject({
+        content: SEALED_TEXT,
+        attachment: { type: 'file', name: 'sealed', mime: 'application/octet-stream' },
+      });
+    });
   });
 });

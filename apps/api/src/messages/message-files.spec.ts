@@ -6,12 +6,13 @@ import type { AddressInfo } from 'node:net';
 import { JwtAccessGuard } from '../auth/auth.guard';
 import { CouplesService } from '../couples/couples.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { CHAT_KEYS, InMemoryChatKeys } from './chat-keys';
 import { InMemoryMessageFiles, MESSAGE_FILES } from './message-files';
 import { MessageRateLimiter } from './message-rate-limiter';
 import { MessagesController } from './messages.controller';
 import { MessagesGateway } from './messages.gateway';
 import { InMemoryMessagesRepository, MESSAGES_REPOSITORY } from './messages.repository';
-import { MessagesService } from './messages.service';
+import { MAX_FILE_BYTES, MessagesService } from './messages.service';
 
 const COUPLE: Record<string, string> = { a: 'ab', b: 'ab', c: 'cd' };
 const files = new InMemoryMessageFiles();
@@ -27,6 +28,7 @@ const gateway = {
     MessagesService,
     { provide: MessageRateLimiter, useFactory: () => new MessageRateLimiter() },
     { provide: MESSAGE_FILES, useValue: files },
+    { provide: CHAT_KEYS, useClass: InMemoryChatKeys },
     { provide: MESSAGES_REPOSITORY, useClass: InMemoryMessagesRepository },
     { provide: MessagesGateway, useValue: gateway },
     { provide: NotificationsService, useValue: {} },
@@ -134,7 +136,7 @@ describe('voice notes, pictures and files', () => {
     ];
     expect((await first.json()).data.message.id).toBe((await again.json()).data.message.id);
     expect((await send({ type: 'image' }, '', 'image/png')).status).toBe(400);
-    const large = new Uint8Array(15 * 1024 * 1024 + 1);
+    const large = new Uint8Array(MAX_FILE_BYTES + 1);
     expect((await send({ type: 'file' }, large, 'application/zip')).status).toBe(413);
     expect((await send({ type: 'virus' }, 'x', 'image/png')).status).toBe(400);
   });

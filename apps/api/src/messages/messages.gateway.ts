@@ -429,6 +429,11 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     this.server?.to(this.room(payload.coupleId)).emit('message:seen', payload);
   }
 
+  /** A phone has made a new key for the chat. */
+  broadcastChatKey(payload: { coupleId: string; userId: string; publicKey: string }): void {
+    this.server?.to(this.room(payload.coupleId)).emit('message:key', payload);
+  }
+
   /** Gone for both, or (with `onlyFor`) from the phones of the one who took it off their side. */
   broadcastRemoved(
     payload: { coupleId: string; id: string } | { coupleId: string; upTo: string },

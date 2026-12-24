@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -8,6 +9,7 @@ import {
 
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { CouplesService } from '../couples/couples.service';
+import { CHAT_KEYS, ChatKeys, keysOf, SEALED_TEXT } from './chat-keys';
 import { RemoveScope, SendFileDto } from './message.dto';
 import { MESSAGE_FILES, MessageFiles } from './message-files';
 import { MessageKind } from './message.schema';
@@ -21,7 +23,8 @@ import { MessageRateLimiter } from './message-rate-limiter';
 
 const PAGE_SIZE = 30;
 const MAX_FOUND = 50;
-export const MAX_FILE_BYTES = 15 * 1024 * 1024;
+/** 15 MB, and a little for what sealing adds. */
+export const MAX_FILE_BYTES = 15 * 1024 * 1024 + 1024;
 const SAYS = { voice: '🎤 Voice message', image: '📷 Photo' };
 /** Shown by the phone itself; anything else is only ever a download. */
 const SHOWN = /^(image\/(jpeg|png|webp|gif)|audio\/[\w.+-]+)$/;
@@ -53,7 +56,33 @@ export class MessagesService {
     @Inject(MESSAGES_REPOSITORY) private readonly repository: MessagesRepository,
     private readonly limiter: MessageRateLimiter,
     @Inject(MESSAGE_FILES) private readonly files: MessageFiles,
+    @Inject(CHAT_KEYS) private readonly keys: ChatKeys,
   ) {}
+
+  /** The public keys of the two phones. Without the partner's nothing can be sealed for them. */
+  async chatKeys(user: AuthenticatedRequestUser) {
+    const { partner } = await this.coupleFor(user);
+    const [mine, theirs] = await Promise.all([
+      this.keys.get(user.id),
+      partner ? this.keys.get(partner.id) : undefined,
+    ]);
+    return { mine: mine ?? null, partner: theirs ?? null };
+  }
+
+  /** Answers the couple to tell when it is a new key, so that the partner seals with it at once. */
+  async setChatKey(user: AuthenticatedRequestUser, publicKey: string) {
+    const { id: coupleId } = await this.coupleFor(user);
+    const isNew = await this.keys.set(user.id, publicKey);
+    return { isNew, coupleId, userId: user.id, publicKey };
+  }
+
+  /** Sealed for a key that is no longer in use it could never be read: the app seals it again. */
+  private async assertReadable(user: AuthenticatedRequestUser, sealed?: string): Promise<void> {
+    if (!sealed) return;
+    const { from, to } = keysOf(sealed);
+    const { mine, partner } = await this.chatKeys(user);
+    if (from !== mine || to !== partner) throw new ConflictException('The chat key has changed');
+  }
 
   private async coupleIdFor(user: AuthenticatedRequestUser): Promise<string> {
     return (await this.coupleFor(user)).id;
@@ -69,16 +98,23 @@ export class MessagesService {
 
   async send(
     user: AuthenticatedRequestUser,
-    input: { kind: MessageKind; content: string; clientMessageId: string; coupleId?: string },
+    input: {
+      kind: MessageKind;
+      content: string;
+      clientMessageId: string;
+      coupleId?: string;
+      sealed?: string;
+    },
   ) {
     const coupleId = await this.coupleIdFor(user);
     if (input.coupleId && input.coupleId !== coupleId)
       throw new ForbiddenException('This message was written for another connection');
-    const content = input.content.trim();
+    const content = input.sealed ? SEALED_TEXT : input.content.trim();
     if (!content || content.length > 2000)
       throw new BadRequestException('Message must contain 1–2000 characters');
     const existing = await this.repository.findByClientId(coupleId, user.id, input.clientMessageId);
     if (existing) return { message: existing, created: false };
+    await this.assertReadable(user, input.sealed);
     this.limiter.assertAllowed(user.id);
     const message = await this.repository.create({
       ...input,
@@ -98,17 +134,22 @@ export class MessagesService {
     if (input.coupleId && input.coupleId !== coupleId)
       throw new ForbiddenException('This message was written for another connection');
     if (!file?.size) throw new BadRequestException('The file is empty');
-    const { clientMessageId, type } = input;
+    const { clientMessageId, sealed } = input;
+    // Of a sealed one only the size is known here.
+    const type = sealed ? 'file' : input.type;
     const existing = await this.repository.findByClientId(coupleId, user.id, clientMessageId);
     if (existing) return { message: existing, created: false };
+    await this.assertReadable(user, sealed);
     this.limiter.assertAllowed(user.id);
     // A name, never a path.
-    const name = (input.name ?? '').replace(/[\\/\p{Cc}]/gu, ' ').trim() || 'file';
+    const name =
+      (sealed ? 'sealed' : (input.name ?? '')).replace(/[\\/\p{Cc}]/gu, ' ').trim() || 'file';
     const fileId = await this.files.save(file.buffer);
     try {
       const message = await this.repository.create({
         kind: 'chat',
-        content: type === 'file' ? `📎 ${name}` : SAYS[type],
+        content: sealed ? SEALED_TEXT : type === 'file' ? `📎 ${name}` : SAYS[type],
+        ...(sealed ? { sealed } : {}),
         clientMessageId,
         coupleId,
         senderUserId: user.id,
@@ -116,7 +157,7 @@ export class MessagesService {
           fileId,
           type,
           name,
-          mime: SHOWN.test(file.mimetype) ? file.mimetype : 'application/octet-stream',
+          mime: !sealed && SHOWN.test(file.mimetype) ? file.mimetype : 'application/octet-stream',
           size: file.size,
           ...(type === 'voice' && input.seconds ? { seconds: Math.round(+input.seconds) } : {}),
         },
@@ -207,19 +248,21 @@ export class MessagesService {
   }
 
   /** Only one's own words. */
-  async edit(user: AuthenticatedRequestUser, messageId: string, content: string) {
+  async edit(user: AuthenticatedRequestUser, messageId: string, content: string, sealed?: string) {
     const { message, hiddenFor } = await this.find(user, messageId);
     if (message.senderUserId !== user.id)
       throw new ForbiddenException('Only the one who wrote it can edit a message');
     if (message.deletedAt || hiddenFor.includes(user.id))
       throw new ForbiddenException('Message is not available');
     if (message.attachment) throw new BadRequestException('Only words can be edited');
-    const clean = content.trim();
+    if (message.sealed && !sealed) throw new BadRequestException('Update the app to edit this');
+    const clean = sealed ? SEALED_TEXT : content.trim();
     if (!clean || clean.length > 2000)
       throw new BadRequestException('Message must contain 1–2000 characters');
-    if (clean === message.content) return message;
+    if (sealed ? sealed === message.sealed : clean === message.content) return message;
+    await this.assertReadable(user, sealed);
     this.limiter.assertAllowed(user.id);
-    const updated = await this.repository.edit(messageId, clean);
+    const updated = await this.repository.edit(messageId, clean, sealed);
     if (!updated) throw new ForbiddenException('Message is not available');
     return updated;
   }
