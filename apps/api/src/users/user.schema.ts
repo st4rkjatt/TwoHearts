@@ -42,7 +42,7 @@ export class User {
   @Prop({ type: String })
   dateOfBirth?: string;
 
-  @Prop({ type: Number, min: 5, max: 80 })
+  @Prop({ type: Number, min: 18, max: 80 })
   age?: number | null;
 
   @Prop({ type: String })

@@ -3,7 +3,7 @@ export const PRIVACY_POLICY = `# Privacy policy
 
 Last updated: 25 December 2026
 
-Feelmii is a private app for two people in a relationship. This page says what we keep about you, why, who can see it, and how you can have it deleted. Feelmii is run by [name of the person or company behind Feelmii] ("we").
+Feelmii is a private app for two people in a relationship. This page says what we keep about you, why, who can see it, and how you can have it deleted. Feelmii is run by the Feelmii team ("we").
 
 ## In short
 
@@ -67,7 +67,7 @@ You can say no to each of them, or change it later in your phone's settings.
 
 ## Deleting your account
 
-In the app, open **Profile**, then **Delete account**, and send the request. Without the app, write to [contact email] from the email address of your account.
+In the app, open **Profile**, then **Delete account**, and send the request. Without the app, write to triptrace.st4rk@gmail.com from the email address of your account.
 
 - Within **24 hours** of your request your account is switched off.
 - Within **7 days** of your request it is deleted for good.
@@ -83,7 +83,7 @@ What your partner sent belongs to their account and stays with them. We keep a s
 
 ## Your rights
 
-You can ask us what we keep about you, ask for a copy, have something corrected or deleted, or take back a permission you gave. Much of this you can do in the app under Profile. For the rest, write to us. You may also complain to the data protection authority where you live.
+You can ask us what we keep about you, ask for a copy, have something corrected or deleted, or take back a permission you gave. Much of this you can do in the app under Profile. For the rest, write to us at the address below. You may also complain to the data protection authority where you live.
 
 ## Age
 
@@ -99,7 +99,8 @@ If we change this policy, we change the date at the top. If the change matters t
 
 ## Contact
 
-[name of the person or company behind Feelmii]
+The Feelmii team
 
-[contact email]
+- **Email:** triptrace.st4rk@gmail.com
+- **Phone:** +91 78178 05747
 `;

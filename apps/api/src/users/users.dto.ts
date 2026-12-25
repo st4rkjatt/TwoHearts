@@ -70,7 +70,7 @@ export class UpdateProfileDto extends WardrobeDto {
 
   @IsOptional()
   @IsInt()
-  @Min(5)
+  @Min(18)
   @Max(80)
   age?: number | null;
 

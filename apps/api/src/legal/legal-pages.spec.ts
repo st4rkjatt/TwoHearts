@@ -6,7 +6,8 @@ describe('the pages the Play Store links to', () => {
       expect(page).toContain('24 hours');
       expect(page).toContain('7 days');
       expect(page).toContain('Delete account');
-      expect(page).not.toMatch(/\*\*|\n- |## /);
+      expect(page).toContain('triptrace.st4rk@gmail.com');
+      expect(page).not.toMatch(/\*\*|\n- |## |\[[a-z ]+\]/i);
     }
   });
 });

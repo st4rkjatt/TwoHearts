@@ -4,8 +4,8 @@ import {
 } from '../account-deletion/account-deletion.service';
 import { PRIVACY_POLICY } from './privacy-policy';
 
-/** STILL TO FILL IN before this goes live, here and in the app's legal/PRIVACY_POLICY.md. */
-const CONTACT_EMAIL = '[contact email]';
+/** The same address as in the app's legal/PRIVACY_POLICY.md. */
+const CONTACT_EMAIL = 'triptrace.st4rk@gmail.com';
 
 const page = (title: string, body: string) => `<!doctype html>
 <html lang="en">

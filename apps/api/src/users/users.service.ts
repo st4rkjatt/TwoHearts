@@ -44,7 +44,7 @@ function ageFromBirthDate(dateOfBirth?: string): number | undefined {
   const today = new Date().toISOString();
   const years = Number(today.slice(0, 4)) - birth.getUTCFullYear();
   const age = years - Number(today.slice(5, 10) < date.slice(5));
-  return age >= 5 && age <= 80 ? age : undefined;
+  return age >= 18 && age <= 80 ? age : undefined;
 }
 
 @Injectable()
