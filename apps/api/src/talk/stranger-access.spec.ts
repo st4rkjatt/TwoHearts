@@ -14,6 +14,8 @@ process.env.MONGO_URI = '';
 process.env.NODE_ENV = 'test';
 process.env.AUTH_JWT_SECRET = 'stranger-access-test-secret';
 process.env.ALLOWED_ORIGINS = '*';
+// Without one the admin addresses do not exist, and nothing would be tested.
+process.env.ADMIN_SECRET = 'stranger-access-admin-secret';
 
 const PUBLIC_ROUTES = new Set([
   'post /auth/signup',
@@ -27,6 +29,8 @@ const PUBLIC_ROUTES = new Set([
   // The privacy policy and how to delete an account: the Play Store links here.
   'get /privacy',
   'get /delete-account',
+  // An invite link leads here; the page only opens the app.
+  'get /join',
   // Signed by a per-device secret instead of a login; see NotificationsController.
   'post /notifications/devices/overlay-hug',
 ]);
@@ -210,7 +214,9 @@ describe('every route', () => {
         token,
         method === 'get' ? undefined : {},
       );
-      if (status !== 401) open.push(`${route} → ${status}`);
+      // The admin addresses stop listening after ten wrong tries.
+      const isRefused = status === 401 || (status === 429 && path.startsWith('/admin/'));
+      if (!isRefused) open.push(`${route} → ${status}`);
     }
     return open;
   };
@@ -232,6 +238,11 @@ describe('every route', () => {
 
   it('refuses a refresh token in place of an access token', async () => {
     expect(await refused((await signUp('Refresh')).refresh)).toEqual([]);
+  });
+
+  it('refuses someone signed in who asks for the admin addresses', async () => {
+    const { token } = await signUp('Curious');
+    expect([401, 429]).toContain((await call('get', '/admin/deletions', token)).status);
   });
 
   it('refuses an expired, foreign or unsigned token', async () => {

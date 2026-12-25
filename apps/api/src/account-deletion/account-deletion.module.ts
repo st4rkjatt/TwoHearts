@@ -2,6 +2,8 @@ import { forwardRef, Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 
 import { AuthModule } from '../auth/auth.module';
+import { CouplesModule } from '../couples/couples.module';
+import { MessagesModule } from '../messages/messages.module';
 import { UsersModule } from '../users/users.module';
 import { AccountDeletionController } from './account-deletion.controller';
 import {
@@ -11,6 +13,7 @@ import {
 } from './account-deletion.repository';
 import { AccountDeletionRequest, AccountDeletionRequestSchema } from './account-deletion.schema';
 import { AccountDeletionService } from './account-deletion.service';
+import { AccountEraser } from './account-eraser';
 
 const withMongo = Boolean(process.env.MONGO_URI);
 
@@ -26,6 +29,8 @@ const withMongo = Boolean(process.env.MONGO_URI);
       : []),
     forwardRef(() => AuthModule),
     forwardRef(() => UsersModule),
+    CouplesModule,
+    MessagesModule,
   ],
   controllers: [AccountDeletionController],
   providers: [
@@ -33,7 +38,9 @@ const withMongo = Boolean(process.env.MONGO_URI);
       provide: ACCOUNT_DELETION_REPOSITORY,
       useClass: withMongo ? MongoAccountDeletionRepository : InMemoryAccountDeletionRepository,
     },
+    AccountEraser,
     AccountDeletionService,
   ],
+  exports: [AccountDeletionService],
 })
 export class AccountDeletionModule {}

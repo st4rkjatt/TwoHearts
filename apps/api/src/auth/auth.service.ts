@@ -1,4 +1,10 @@
-import { ConflictException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 
@@ -21,7 +27,7 @@ export interface AuthResult extends AuthTokens {
   user: PublicUser;
 }
 
-const ACCESS_TOKEN_SECONDS = 900;
+export const ACCESS_TOKEN_SECONDS = 900;
 const REFRESH_TOKEN_SECONDS = 60 * 60 * 24 * 30;
 const RESET_TOKEN_SECONDS = 60 * 30;
 
@@ -189,6 +195,11 @@ export class AuthService {
     user: StoredUser,
     googleProfile?: { profilePhotoUrl?: string },
   ): Promise<AuthResult> {
+    if (user.switchedOffAt) {
+      throw new ForbiddenException(
+        'This account is switched off because its deletion was asked for.',
+      );
+    }
     const [accessToken, refreshToken] = await Promise.all([
       this.sign(user, 'access', ACCESS_TOKEN_SECONDS),
       this.sign(user, 'refresh', REFRESH_TOKEN_SECONDS),

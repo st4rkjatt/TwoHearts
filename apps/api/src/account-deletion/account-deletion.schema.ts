@@ -1,7 +1,7 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 
-/** Only `requested` is written today; the admin panel moves it on. */
-export const DELETION_STATUSES = ['requested', 'accepted', 'deactivated', 'deleted'] as const;
+/** The owner moves it on in the admin app. */
+export const DELETION_STATUSES = ['requested', 'deactivated', 'deleted'] as const;
 export type DeletionStatus = (typeof DELETION_STATUSES)[number];
 
 /** Someone asked for their account to be deleted. One for each person. */
@@ -10,9 +10,9 @@ export class AccountDeletionRequest {
   @Prop({ required: true, unique: true })
   userId!: string;
 
-  /** So that the admin can see and answer who asked. */
-  @Prop({ required: true })
-  email!: string;
+  /** So that the admin can see and answer who asked. Gone once the account is deleted. */
+  @Prop({ type: String })
+  email?: string;
 
   @Prop({ type: String, maxlength: 500 })
   reason?: string;
@@ -29,6 +29,12 @@ export class AccountDeletionRequest {
 
   @Prop({ type: Date, required: true })
   deleteBy!: Date;
+
+  @Prop({ type: Date })
+  deactivatedAt?: Date;
+
+  @Prop({ type: Date })
+  deletedAt?: Date;
 }
 
 export const AccountDeletionRequestSchema = SchemaFactory.createForClass(AccountDeletionRequest);

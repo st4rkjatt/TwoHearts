@@ -9,8 +9,24 @@ const auth = (id: string) => ({ id, email: `${id}@example.test` });
 
 function build() {
   const repository = new InMemoryAccountDeletionRepository();
-  const users = { findById: async (id: string) => ({ email: `${id}@example.test` }) };
-  return { repository, service: new AccountDeletionService(users as never, repository) };
+  const users = {
+    findById: async (id: string) => ({ id, email: `${id}@example.test` }),
+    findByEmail: async (email: string) =>
+      email === 'b@example.test' ? { id: 'b', email } : undefined,
+    updateById: jest.fn(async () => undefined),
+  };
+  const gateway = { disconnectUser: jest.fn() };
+  const eraser = {
+    forgetPhones: jest.fn(async () => undefined),
+    erase: jest.fn(async () => undefined),
+  };
+  const service = new AccountDeletionService(
+    users as never,
+    repository,
+    gateway as never,
+    eraser as never,
+  );
+  return { repository, users, gateway, eraser, service };
 }
 
 describe('asking for an account to be deleted', () => {
@@ -48,5 +64,47 @@ describe('asking for an account to be deleted', () => {
     expect(errors({ reason: 'x'.repeat(500) })).toBe(0);
     expect(errors({ reason: 'x'.repeat(501) })).toBe(1);
     expect(errors({ reason: 5 })).toBe(1);
+  });
+
+  it('switches off first and deletes 15 minutes later at the earliest', async () => {
+    const { service, users, gateway, eraser, repository } = build();
+    await expect(service.switchOff('a')).rejects.toThrow('did not ask');
+    await expect(service.erase('a')).rejects.toThrow('did not ask');
+    await service.ask(auth('a'), 'Bye');
+    await expect(service.erase('a')).rejects.toThrow('Switch the account off first');
+
+    expect(await service.switchOff('a')).toMatchObject({
+      status: 'deactivated',
+      email: 'a@example.test',
+      canDeleteFrom: '2026-12-25T10:15:00.000Z',
+    });
+    expect(users.updateById).toHaveBeenCalledWith(
+      'a',
+      expect.objectContaining({ switchedOffAt: expect.any(Date), refreshTokenHash: undefined }),
+    );
+    expect(eraser.forgetPhones).toHaveBeenCalledWith('a');
+    expect(gateway.disconnectUser).toHaveBeenCalledWith('a');
+
+    await expect(service.erase('a')).rejects.toThrow('Wait 15 minutes');
+    expect(eraser.erase).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(15 * 60 * 1000);
+    // Half way it fails: the request stays open, so that it can be done again.
+    eraser.erase.mockRejectedValueOnce(new Error('database away'));
+    await expect(service.erase('a')).rejects.toThrow('database away');
+    expect((await repository.find('a'))?.status).toBe('deactivated');
+
+    expect(await service.erase('a')).toMatchObject({ status: 'deleted', userId: 'a' });
+    const kept = await repository.find('a');
+    expect(kept).not.toHaveProperty('email');
+    expect(kept).not.toHaveProperty('reason');
+    await service.erase('a');
+    expect(eraser.erase).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes a request that came by email, only for an account that exists', async () => {
+    const { service } = build();
+    expect(await service.askedByEmail('b@example.test')).toMatchObject({ userId: 'b' });
+    await expect(service.askedByEmail('x@example.test')).rejects.toThrow('No account');
+    expect((await service.all()).map((request) => request.userId)).toEqual(['b']);
   });
 });

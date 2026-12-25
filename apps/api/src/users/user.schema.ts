@@ -72,6 +72,10 @@ export class User {
   @Prop({ type: String, select: false, index: true })
   coupleId?: string;
 
+  /** Set when the account waits for its deletion: from then on nobody can sign in to it. */
+  @Prop({ type: Date })
+  switchedOffAt?: Date;
+
   @Prop({ type: String, select: false })
   refreshTokenHash?: string;
 

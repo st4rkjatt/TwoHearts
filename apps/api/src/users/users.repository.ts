@@ -36,6 +36,7 @@ export interface StoredUser {
   profilePhotoId?: string;
   profilePhotoUrl?: string;
   coupleId?: string;
+  switchedOffAt?: Date;
   refreshTokenHash?: string;
   refreshTokenExpiresAt?: Date;
   passwordResetTokenHash?: string;
@@ -79,6 +80,7 @@ export interface UpdateStoredUser {
   profilePhotoId?: string;
   profilePhotoUrl?: string;
   coupleId?: string;
+  switchedOffAt?: Date;
   refreshTokenHash?: string;
   refreshTokenExpiresAt?: Date;
   passwordResetTokenHash?: string;
@@ -123,6 +125,7 @@ function toStoredUser(value: UserDocument | Record<string, unknown>): StoredUser
     ...(raw.profilePhotoId ? { profilePhotoId: String(raw.profilePhotoId) } : {}),
     ...(raw.profilePhotoUrl ? { profilePhotoUrl: raw.profilePhotoUrl } : {}),
     ...(raw.coupleId ? { coupleId: String(raw.coupleId) } : {}),
+    ...(raw.switchedOffAt instanceof Date ? { switchedOffAt: raw.switchedOffAt } : {}),
     ...(raw.refreshTokenHash ? { refreshTokenHash: String(raw.refreshTokenHash) } : {}),
     ...(raw.refreshTokenExpiresAt instanceof Date
       ? { refreshTokenExpiresAt: raw.refreshTokenExpiresAt }

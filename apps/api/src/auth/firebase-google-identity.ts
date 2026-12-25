@@ -12,6 +12,28 @@ function httpsPhotoUrl(picture?: string): string | undefined {
 
 @Injectable()
 export class FirebaseGoogleIdentity {
+  private async auth() {
+    const [{ getApps, initializeApp }, { getAuth }] = await Promise.all([
+      import('firebase-admin/app'),
+      import('firebase-admin/auth'),
+    ]);
+    const name = 'twohearts-google-auth';
+    return getAuth(
+      getApps().find((app) => app.name === name) ??
+        initializeApp({ projectId: process.env.FIREBASE_AUTH_PROJECT_ID ?? 'two-sheart' }, name),
+    );
+  }
+
+  /** Our side of a Google sign-in. The person's Google account itself is not touched. */
+  async remove(uid: string): Promise<void> {
+    try {
+      await (await this.auth()).deleteUser(uid);
+    } catch (error) {
+      if ((error as { code?: string }).code === 'auth/user-not-found') return;
+      throw new ServiceUnavailableException('The Google sign-in could not be removed. Try again.');
+    }
+  }
+
   async verify(
     idToken: string,
   ): Promise<{ uid: string; email: string; name?: string; photoUrl?: string }> {
@@ -19,16 +41,7 @@ export class FirebaseGoogleIdentity {
       throw new ServiceUnavailableException('Google sign-in is temporarily unavailable.');
     }
     try {
-      const [{ getApps, initializeApp }, { getAuth }] = await Promise.all([
-        import('firebase-admin/app'),
-        import('firebase-admin/auth'),
-      ]);
-      const name = 'twohearts-google-auth';
-      const app =
-        getApps().find((app) => app.name === name) ??
-        initializeApp({ projectId: process.env.FIREBASE_AUTH_PROJECT_ID ?? 'two-sheart' }, name);
-
-      const identity = await getAuth(app).verifyIdToken(idToken);
+      const identity = await (await this.auth()).verifyIdToken(idToken);
       if (
         !identity.email ||
         identity.email_verified !== true ||

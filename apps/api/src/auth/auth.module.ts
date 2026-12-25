@@ -24,6 +24,6 @@ import { NoopRecoveryNotifier } from './recovery-notifier';
     NoopRecoveryNotifier,
     JwtAccessGuard,
   ],
-  exports: [AuthService, JwtAccessGuard, JwtModule],
+  exports: [AuthService, FirebaseGoogleIdentity, JwtAccessGuard, JwtModule],
 })
 export class AuthModule {}

@@ -32,7 +32,7 @@ describe('AuthService', () => {
         repository,
         notifier,
         new AuthRateLimiter(),
-        googleIdentity,
+        googleIdentity as unknown as FirebaseGoogleIdentity,
       ),
       repository,
       deliveredTokens,
@@ -45,6 +45,28 @@ describe('AuthService', () => {
     displayName: 'Rahul',
     city: 'Delhi',
   };
+
+  it('lets nobody in to an account that is switched off, by password, Google or an old pass', async () => {
+    const { service, repository } = buildService();
+    const { user, refreshToken } = await service.signup(rahul);
+    await repository.linkFirebaseUid(
+      user.id,
+      'firebase-google-uid',
+      (await repository.findById(user.id))!.passwordHash!,
+    );
+    await repository.updateById(user.id, { switchedOffAt: new Date() });
+    for (const attempt of [
+      service.login({ email: rahul.email, password: rahul.password }),
+      service.googleLogin('a-google-token'),
+      service.refresh(refreshToken),
+    ]) {
+      await expect(attempt).rejects.toThrow('This account is switched off');
+    }
+    // Who does not know the password learns nothing about the account.
+    await expect(service.login({ email: rahul.email, password: 'wrong' })).rejects.toThrow(
+      'Invalid email or password',
+    );
+  });
 
   it('signs up, logs in, and returns only public user fields', async () => {
     const { service } = buildService();

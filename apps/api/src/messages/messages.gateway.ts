@@ -407,6 +407,11 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     return false;
   }
 
+  /** Closes every connection of one person. */
+  disconnectUser(userId: string): void {
+    this.server?.in(userRoom(userId)).disconnectSockets(true);
+  }
+
   broadcastPartnerConnected(
     memberIds: string[],
     payload: { coupleId: string; connectedAt?: string },
