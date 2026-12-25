@@ -9,7 +9,7 @@ import {
 import type { AccountDeletionRequest, DeletionStatus } from './account-deletion.schema';
 
 /** The privacy policy and the app say the same. */
-export const DEACTIVATE_WITHIN_HOURS = 20;
+export const DEACTIVATE_WITHIN_HOURS = 24;
 export const DELETE_WITHIN_DAYS = 7;
 const HOUR_MS = 60 * 60 * 1000;
 

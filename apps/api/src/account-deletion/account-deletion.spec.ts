@@ -24,7 +24,7 @@ describe('asking for an account to be deleted', () => {
     expect(asked).toEqual({
       status: 'requested',
       requestedAt: '2026-12-25T10:00:00.000Z',
-      deactivateBy: '2026-12-26T06:00:00.000Z',
+      deactivateBy: '2026-12-26T10:00:00.000Z',
       deleteBy: '2027-01-01T10:00:00.000Z',
     });
     expect(await service.mine(auth('a'))).toEqual(asked);
