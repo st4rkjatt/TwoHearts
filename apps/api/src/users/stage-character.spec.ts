@@ -121,4 +121,42 @@ describe('stage character choice', () => {
       outfitId: 'default',
     });
   });
+
+  it('broadcasts partner:profile to the connected partner when character or room changes', async () => {
+    const usersService = new UsersService(new InMemoryUsersRepository());
+    const user = await usersService.create({
+      email: 'aria@example.test',
+      passwordHash: 'synthetic-password-hash',
+      displayName: 'Aria',
+      city: 'Delhi',
+      sex: 'Female',
+    });
+    const broadcastPartnerProfile = jest.fn();
+    const couplesService = {
+      getMyCouple: jest.fn(async () => ({
+        id: 'couple-1',
+        status: 'connected',
+        partner: { id: 'partner-1' },
+      })),
+    };
+    const gateway = { broadcastPartnerProfile };
+    const controller = new UsersController(
+      usersService,
+      couplesService as never,
+      gateway as never,
+    );
+    await controller.updateMe(
+      { id: user.id, email: user.email },
+      plainToInstance(UpdateProfileDto, { characterId: 'mila', outfitId: 'default', livingRoomId: 'twilight_loft' }),
+    );
+    expect(broadcastPartnerProfile).toHaveBeenCalledWith(
+      'partner-1',
+      expect.objectContaining({
+        userId: user.id,
+        characterId: 'mila',
+        outfitId: 'default',
+        livingRoomId: 'twilight_loft',
+      }),
+    );
+  });
 });

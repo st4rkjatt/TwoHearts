@@ -407,6 +407,50 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     return false;
   }
 
+  broadcastPartnerConnected(
+    memberIds: string[],
+    payload: { coupleId: string; connectedAt?: string },
+  ): void {
+    if (!this.server) return;
+    for (const userId of memberIds) {
+      this.server.to(userRoom(userId)).emit('couple:connected', payload);
+    }
+  }
+
+  broadcastInviteRequest(ownerUserId: string, payload: unknown): void {
+    this.server?.to(userRoom(ownerUserId)).emit('couple:invite_request', payload);
+  }
+
+  broadcastInviteUpdated(
+    userIds: string[],
+    payload: { status: 'declined' | 'withdrawn' | 'cancelled' | 'expired'; inviteId: string },
+  ): void {
+    if (!this.server) return;
+    for (const userId of userIds) {
+      this.server.to(userRoom(userId)).emit('couple:invite_updated', payload);
+    }
+  }
+
+  /**
+   * Sends partner-visible profile changes (character, outfit, room, display name) directly to the
+   * connected partner's user room so Home and Talk swap their 3D model immediately without polling.
+   */
+  broadcastPartnerProfile(
+    partnerUserId: string,
+    payload: {
+      userId: string;
+      displayName?: string;
+      sex?: 'Male' | 'Female';
+      avatarLook?: string;
+      characterId?: string;
+      outfitId?: string;
+      livingRoomId?: string;
+      updatedAt: string;
+    },
+  ): void {
+    this.server?.to(userRoom(partnerUserId)).emit('partner:profile', payload);
+  }
+
   broadcastCreated(coupleId: string, message: StoredMessage): void {
     this.server?.to(this.room(coupleId)).emit('message:created', message);
   }

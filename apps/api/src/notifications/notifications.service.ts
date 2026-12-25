@@ -210,10 +210,35 @@ export class NotificationsService {
       targetRoute: '/home',
       targetParams: {},
       entityId: params.coupleId,
-      dedupeKey: `pairing:${params.coupleId}`,
+      dedupeKey: `pairing:${params.coupleId}:${params.recipientUserId}`,
     });
     const unreadCount = await this.appNotifications.countUnread(params.recipientUserId);
     return { ...result, unreadCount };
+  }
+
+  async notifyInviteRequest(params: {
+    recipientUserId: string;
+    actorUserId: string;
+    coupleId: string;
+    matchCode: string;
+    matchEmoji: string;
+  }) {
+    const actorName = await this.actorLabel(params.actorUserId);
+    const body = `Confirm match code ${params.matchCode} ${params.matchEmoji} to approve.`;
+    const result = await this.appNotifications.createIdempotent({
+      userId: params.recipientUserId,
+      coupleId: params.coupleId,
+      actorUserId: params.actorUserId,
+      kind: 'pairing',
+      title: `${actorName} wants to connect`,
+      body,
+      targetRoute: '/pairing',
+      targetParams: { kind: 'invite_request' },
+      entityId: params.coupleId,
+      dedupeKey: `invite-req:${params.coupleId}:${params.actorUserId}:${params.matchCode}`,
+    });
+    const unreadCount = await this.appNotifications.countUnread(params.recipientUserId);
+    return { ...result, unreadCount, actorName, body };
   }
 
   async notifyMoodUpdate(params: {

@@ -1,4 +1,4 @@
-import { deleteAccountPage, privacyPage } from './legal-pages';
+import { deleteAccountPage, joinPage, privacyPage } from './legal-pages';
 
 describe('the pages the Play Store links to', () => {
   it('promise the same dates as the app', () => {
@@ -9,5 +9,22 @@ describe('the pages the Play Store links to', () => {
       expect(page).toContain('triptrace.st4rk@gmail.com');
       expect(page).not.toMatch(/\*\*|\n- |## |\[[a-z ]+\]/i);
     }
+  });
+});
+
+describe('the page an invite link opens', () => {
+  it('hands the secret behind the # to the app, and only that', () => {
+    const page = joinPage();
+    const script = page.match(/<script>([\s\S]*)<\/script>/)![1]!;
+    const run = (hash: string) => {
+      const link = { href: '' };
+      const location = { hash, replace: jest.fn() };
+      new Function('location', 'document', script)(location, { getElementById: () => link });
+      return location.replace.mock.calls;
+    };
+    const token = 'a'.repeat(43);
+    expect(run(`#t=${token}`)).toEqual([[`twohearts://pairing?t=${token}`]]);
+    expect(run('#t="><script>')).toEqual([]);
+    expect(run('')).toEqual([]);
   });
 });

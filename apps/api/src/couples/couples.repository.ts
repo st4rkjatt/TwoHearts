@@ -3,7 +3,13 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { randomUUID } from 'node:crypto';
 
-import { Couple, CoupleDocument, CoupleStatus } from './couple.schema';
+import {
+  Couple,
+  CoupleDocument,
+  CoupleInviteKind,
+  CoupleJoinRequest,
+  CoupleStatus,
+} from './couple.schema';
 
 export const COUPLES_REPOSITORY = Symbol('COUPLES_REPOSITORY');
 
@@ -12,9 +18,14 @@ export interface StoredCouple {
   userIds: string[];
   status: CoupleStatus;
   createdByUserId: string;
+  inviteKind: CoupleInviteKind;
   pairingCodeHash: string;
+  inviteTokenHash?: string;
   pairingCodeExpiresAt: Date;
   pairingCodeConsumedAt?: Date;
+  inviteFailedAttempts: number;
+  declinedUserIds: string[];
+  joinRequest?: CoupleJoinRequest;
   connectedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -22,23 +33,77 @@ export interface StoredCouple {
 
 export interface CreatePendingCouple {
   ownerUserId: string;
+  inviteKind?: CoupleInviteKind;
   pairingCodeHash: string;
+  inviteTokenHash?: string;
   pairingCodeExpiresAt: Date;
+}
+
+export interface RotatePendingCouple {
+  inviteKind?: CoupleInviteKind;
+  inviteTokenHash?: string;
+}
+
+export function isDuplicateKeyError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 11000
+  );
+}
+
+const PRIVATE_SELECT =
+  '+pairingCodeHash +inviteTokenHash +pairingCodeExpiresAt +pairingCodeConsumedAt +inviteFailedAttempts +declinedUserIds +joinRequest';
+
+function toJoinRequest(value: unknown): CoupleJoinRequest | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.userId !== 'string') return undefined;
+  const requestedAt =
+    raw.requestedAt instanceof Date
+      ? raw.requestedAt
+      : typeof raw.requestedAt === 'string'
+        ? new Date(raw.requestedAt)
+        : new Date(0);
+  const expiresAt =
+    raw.expiresAt instanceof Date
+      ? raw.expiresAt
+      : typeof raw.expiresAt === 'string'
+        ? new Date(raw.expiresAt)
+        : new Date(0);
+  const source =
+    raw.source === 'link' || raw.source === 'qr' || raw.source === 'code' ? raw.source : 'code';
+  return {
+    userId: raw.userId,
+    requestedAt,
+    matchCode: typeof raw.matchCode === 'string' ? raw.matchCode : '',
+    matchEmoji: typeof raw.matchEmoji === 'string' ? raw.matchEmoji : '🌹',
+    source,
+    expiresAt,
+  };
 }
 
 function toStoredCouple(value: CoupleDocument | Record<string, unknown>): StoredCouple {
   const raw = value as CoupleDocument & Record<string, unknown>;
+  const joinRequest = toJoinRequest(raw.joinRequest);
   return {
     id: raw._id?.toString() ?? String(raw.id),
     userIds: Array.isArray(raw.userIds) ? raw.userIds.map(String) : [],
     status: raw.status as CoupleStatus,
     createdByUserId: String(raw.createdByUserId),
-    pairingCodeHash: String(raw.pairingCodeHash),
+    inviteKind: raw.inviteKind === 'standard' ? 'standard' : 'legacy',
+    pairingCodeHash: typeof raw.pairingCodeHash === 'string' ? raw.pairingCodeHash : '',
+    ...(typeof raw.inviteTokenHash === 'string' ? { inviteTokenHash: raw.inviteTokenHash } : {}),
     pairingCodeExpiresAt:
       raw.pairingCodeExpiresAt instanceof Date ? raw.pairingCodeExpiresAt : new Date(0),
     ...(raw.pairingCodeConsumedAt instanceof Date
       ? { pairingCodeConsumedAt: raw.pairingCodeConsumedAt }
       : {}),
+    inviteFailedAttempts:
+      typeof raw.inviteFailedAttempts === 'number' ? raw.inviteFailedAttempts : 0,
+    declinedUserIds: Array.isArray(raw.declinedUserIds) ? raw.declinedUserIds.map(String) : [],
+    ...(joinRequest ? { joinRequest } : {}),
     ...(raw.connectedAt instanceof Date ? { connectedAt: raw.connectedAt } : {}),
     createdAt: raw.createdAt instanceof Date ? raw.createdAt : new Date(0),
     updatedAt: raw.updatedAt instanceof Date ? raw.updatedAt : new Date(0),
@@ -49,16 +114,41 @@ export interface CouplesRepository {
   findById(id: string): Promise<StoredCouple | undefined>;
   findActiveByUserId(userId: string): Promise<StoredCouple | undefined>;
   findByPairingCodeHash(pairingCodeHash: string): Promise<StoredCouple | undefined>;
+  findByInviteTokenHash(inviteTokenHash: string): Promise<StoredCouple | undefined>;
+  findPendingByJoinRequestUserId(userId: string): Promise<StoredCouple | undefined>;
   createPending(input: CreatePendingCouple): Promise<StoredCouple>;
   rotatePairingCode(
     id: string,
     pairingCodeHash: string,
     pairingCodeExpiresAt: Date,
     now: Date,
+    extras?: RotatePendingCouple,
   ): Promise<StoredCouple | undefined>;
   consumePairingCode(
     pairingCodeHash: string,
     joiningUserId: string,
+    now: Date,
+  ): Promise<StoredCouple | undefined>;
+  setJoinRequest(
+    id: string,
+    request: CoupleJoinRequest,
+    now: Date,
+  ): Promise<StoredCouple | undefined>;
+  clearJoinRequest(
+    id: string,
+    requesterUserId: string,
+    options: { addDeclined?: boolean; burnInvite?: boolean },
+    now: Date,
+  ): Promise<StoredCouple | undefined>;
+  incrementFailedAttempts(
+    id: string,
+    maxAttempts: number,
+    now: Date,
+  ): Promise<{ burned: boolean; attempts: number }>;
+  approveJoinRequest(
+    id: string,
+    ownerUserId: string,
+    requesterUserId: string,
     now: Date,
   ): Promise<StoredCouple | undefined>;
   markUnpaired(id: string, now: Date): Promise<StoredCouple | undefined>;
@@ -79,18 +169,61 @@ export class InMemoryCouplesRepository implements CouplesRepository {
   }
 
   async findByPairingCodeHash(pairingCodeHash: string): Promise<StoredCouple | undefined> {
-    return [...this.couples.values()].find((couple) => couple.pairingCodeHash === pairingCodeHash);
+    const matches = [...this.couples.values()].filter(
+      (couple) => couple.pairingCodeHash === pairingCodeHash,
+    );
+    return matches.find((couple) => couple.status === 'pending') ?? matches[0];
+  }
+
+  async findByInviteTokenHash(inviteTokenHash: string): Promise<StoredCouple | undefined> {
+    return [...this.couples.values()].find(
+      (couple) => couple.status === 'pending' && couple.inviteTokenHash === inviteTokenHash,
+    );
+  }
+
+  async findPendingByJoinRequestUserId(userId: string): Promise<StoredCouple | undefined> {
+    const now = Date.now();
+    return [...this.couples.values()].find(
+      (couple) =>
+        couple.status === 'pending' &&
+        couple.pairingCodeExpiresAt.getTime() > now &&
+        couple.joinRequest?.userId === userId &&
+        couple.joinRequest.expiresAt.getTime() > now,
+    );
   }
 
   async createPending(input: CreatePendingCouple): Promise<StoredCouple> {
+    const activeCollision = [...this.couples.values()].some(
+      (c) =>
+        c.status === 'pending' &&
+        (c.pairingCodeHash === input.pairingCodeHash ||
+          (input.inviteTokenHash && c.inviteTokenHash === input.inviteTokenHash)),
+    );
+    if (activeCollision) {
+      const err = new Error('Duplicate key') as Error & { code: number };
+      err.code = 11000;
+      throw err;
+    }
+    const memberCollision = [...this.couples.values()].some(
+      (c) => c.status !== 'unpaired' && c.userIds.includes(input.ownerUserId),
+    );
+    if (memberCollision) {
+      const err = new Error('Duplicate active member') as Error & { code: number };
+      err.code = 11000;
+      throw err;
+    }
     const now = new Date();
     const couple: StoredCouple = {
       id: randomUUID(),
       userIds: [input.ownerUserId],
       status: 'pending',
       createdByUserId: input.ownerUserId,
+      inviteKind: input.inviteKind ?? 'legacy',
       pairingCodeHash: input.pairingCodeHash,
+      ...(input.inviteTokenHash ? { inviteTokenHash: input.inviteTokenHash } : {}),
       pairingCodeExpiresAt: input.pairingCodeExpiresAt,
+      inviteFailedAttempts: 0,
+      declinedUserIds: [],
       createdAt: now,
       updatedAt: now,
     };
@@ -113,10 +246,14 @@ export class InMemoryCouplesRepository implements CouplesRepository {
         !candidate.userIds.includes(joiningUserId),
     );
     if (!couple) return undefined;
-    const updated = {
+    const updated: StoredCouple = {
       ...couple,
       userIds: [...couple.userIds, joiningUserId],
-      status: 'connected' as const,
+      status: 'connected',
+      inviteTokenHash: undefined,
+      joinRequest: undefined,
+      declinedUserIds: [],
+      inviteFailedAttempts: 0,
       pairingCodeConsumedAt: now,
       connectedAt: now,
       updatedAt: now,
@@ -130,14 +267,153 @@ export class InMemoryCouplesRepository implements CouplesRepository {
     pairingCodeHash: string,
     pairingCodeExpiresAt: Date,
     now: Date,
+    extras?: RotatePendingCouple,
   ): Promise<StoredCouple | undefined> {
     const couple = this.couples.get(id);
     if (!couple || couple.status !== 'pending') return undefined;
-    const updated = {
+    const collision = [...this.couples.values()].some(
+      (c) =>
+        c.id !== id &&
+        c.status === 'pending' &&
+        (c.pairingCodeHash === pairingCodeHash ||
+          (extras?.inviteTokenHash && c.inviteTokenHash === extras.inviteTokenHash)),
+    );
+    if (collision) {
+      const err = new Error('Duplicate key') as Error & { code: number };
+      err.code = 11000;
+      throw err;
+    }
+    const updated: StoredCouple = {
       ...couple,
+      inviteKind: extras?.inviteKind ?? 'legacy',
       pairingCodeHash,
+      inviteTokenHash: extras?.inviteTokenHash,
       pairingCodeExpiresAt,
       pairingCodeConsumedAt: undefined,
+      inviteFailedAttempts: 0,
+      declinedUserIds: [],
+      joinRequest: undefined,
+      updatedAt: now,
+    };
+    this.couples.set(id, updated);
+    return updated;
+  }
+
+  async setJoinRequest(
+    id: string,
+    request: CoupleJoinRequest,
+    now: Date,
+  ): Promise<StoredCouple | undefined> {
+    const couple = this.couples.get(id);
+    if (!couple || couple.status !== 'pending') return undefined;
+    if (couple.pairingCodeExpiresAt.getTime() <= now.getTime()) return undefined;
+    if (couple.userIds.includes(request.userId)) return undefined;
+    if (couple.declinedUserIds.includes(request.userId)) return undefined;
+    const activeReq = couple.joinRequest;
+    if (
+      activeReq &&
+      activeReq.expiresAt.getTime() > now.getTime() &&
+      activeReq.userId !== request.userId
+    ) {
+      return undefined;
+    }
+    const updated: StoredCouple = {
+      ...couple,
+      joinRequest: request,
+      updatedAt: now,
+    };
+    this.couples.set(id, updated);
+    return updated;
+  }
+
+  async clearJoinRequest(
+    id: string,
+    requesterUserId: string,
+    options: { addDeclined?: boolean; burnInvite?: boolean },
+    now: Date,
+  ): Promise<StoredCouple | undefined> {
+    const couple = this.couples.get(id);
+    if (!couple || couple.status !== 'pending') return undefined;
+    if (couple.joinRequest?.userId !== requesterUserId) return undefined;
+    const declinedUserIds =
+      options.addDeclined && !couple.declinedUserIds.includes(requesterUserId)
+        ? [...couple.declinedUserIds, requesterUserId]
+        : couple.declinedUserIds;
+    const updated: StoredCouple = options.burnInvite
+      ? {
+          ...couple,
+          status: 'unpaired',
+          pairingCodeHash: '',
+          inviteTokenHash: undefined,
+          joinRequest: undefined,
+          declinedUserIds,
+          updatedAt: now,
+        }
+      : {
+          ...couple,
+          joinRequest: undefined,
+          declinedUserIds,
+          updatedAt: now,
+        };
+    this.couples.set(id, updated);
+    return updated;
+  }
+
+  async incrementFailedAttempts(
+    id: string,
+    maxAttempts: number,
+    now: Date,
+  ): Promise<{ burned: boolean; attempts: number }> {
+    const couple = this.couples.get(id);
+    if (!couple || couple.status !== 'pending') return { burned: false, attempts: 0 };
+    const attempts = couple.inviteFailedAttempts + 1;
+    const burned = attempts >= maxAttempts;
+    this.couples.set(id, {
+      ...couple,
+      inviteFailedAttempts: attempts,
+      ...(burned
+        ? {
+            status: 'unpaired' as const,
+            pairingCodeHash: '',
+            inviteTokenHash: undefined,
+            joinRequest: undefined,
+          }
+        : {}),
+      updatedAt: now,
+    });
+    return { burned, attempts };
+  }
+
+  async approveJoinRequest(
+    id: string,
+    ownerUserId: string,
+    requesterUserId: string,
+    now: Date,
+  ): Promise<StoredCouple | undefined> {
+    const couple = this.couples.get(id);
+    if (
+      !couple ||
+      couple.status !== 'pending' ||
+      couple.createdByUserId !== ownerUserId ||
+      couple.userIds.length !== 1 ||
+      couple.userIds.includes(requesterUserId) ||
+      couple.pairingCodeExpiresAt.getTime() <= now.getTime() ||
+      couple.joinRequest?.userId !== requesterUserId ||
+      couple.joinRequest.expiresAt.getTime() <= now.getTime()
+    ) {
+      return undefined;
+    }
+    const updated: StoredCouple = {
+      ...couple,
+      userIds: [...couple.userIds, requesterUserId],
+      status: 'connected',
+      pairingCodeHash: '',
+      inviteTokenHash: undefined,
+      joinRequest: undefined,
+      declinedUserIds: [],
+      inviteFailedAttempts: 0,
+      pairingCodeConsumedAt: now,
+      connectedAt: now,
       updatedAt: now,
     };
     this.couples.set(id, updated);
@@ -147,7 +423,16 @@ export class InMemoryCouplesRepository implements CouplesRepository {
   async markUnpaired(id: string, now: Date): Promise<StoredCouple | undefined> {
     const couple = this.couples.get(id);
     if (!couple) return undefined;
-    const updated = { ...couple, status: 'unpaired' as const, updatedAt: now };
+    const updated: StoredCouple = {
+      ...couple,
+      status: 'unpaired',
+      pairingCodeHash: '',
+      inviteTokenHash: undefined,
+      joinRequest: undefined,
+      declinedUserIds: [],
+      inviteFailedAttempts: 0,
+      updatedAt: now,
+    };
     this.couples.set(id, updated);
     return updated;
   }
@@ -160,10 +445,7 @@ export class MongoCouplesRepository implements CouplesRepository {
   ) {}
 
   private selectPrivateFields(query: ReturnType<Model<Couple>['findOne']>) {
-    return query
-      .select('+pairingCodeHash +pairingCodeExpiresAt +pairingCodeConsumedAt')
-      .lean()
-      .exec();
+    return query.select(PRIVATE_SELECT).lean().exec();
   }
 
   async findById(id: string): Promise<StoredCouple | undefined> {
@@ -179,7 +461,31 @@ export class MongoCouplesRepository implements CouplesRepository {
   }
 
   async findByPairingCodeHash(pairingCodeHash: string): Promise<StoredCouple | undefined> {
-    const value = await this.selectPrivateFields(this.model.findOne({ pairingCodeHash }));
+    const pending = await this.selectPrivateFields(
+      this.model.findOne({ pairingCodeHash, status: 'pending' }),
+    );
+    if (pending) return toStoredCouple(pending);
+    const any = await this.selectPrivateFields(this.model.findOne({ pairingCodeHash }));
+    return any ? toStoredCouple(any) : undefined;
+  }
+
+  async findByInviteTokenHash(inviteTokenHash: string): Promise<StoredCouple | undefined> {
+    const value = await this.selectPrivateFields(
+      this.model.findOne({ inviteTokenHash, status: 'pending' }),
+    );
+    return value ? toStoredCouple(value) : undefined;
+  }
+
+  async findPendingByJoinRequestUserId(userId: string): Promise<StoredCouple | undefined> {
+    const now = new Date();
+    const value = await this.selectPrivateFields(
+      this.model.findOne({
+        status: 'pending',
+        pairingCodeExpiresAt: { $gt: now },
+        'joinRequest.userId': userId,
+        'joinRequest.expiresAt': { $gt: now },
+      }),
+    );
     return value ? toStoredCouple(value) : undefined;
   }
 
@@ -188,8 +494,12 @@ export class MongoCouplesRepository implements CouplesRepository {
       userIds: [input.ownerUserId],
       status: 'pending',
       createdByUserId: input.ownerUserId,
+      inviteKind: input.inviteKind ?? 'legacy',
       pairingCodeHash: input.pairingCodeHash,
+      ...(input.inviteTokenHash ? { inviteTokenHash: input.inviteTokenHash } : {}),
       pairingCodeExpiresAt: input.pairingCodeExpiresAt,
+      inviteFailedAttempts: 0,
+      declinedUserIds: [],
     });
     return toStoredCouple(created);
   }
@@ -211,10 +521,16 @@ export class MongoCouplesRepository implements CouplesRepository {
         {
           $push: { userIds: joiningUserId },
           $set: { status: 'connected', pairingCodeConsumedAt: now, connectedAt: now },
+          $unset: {
+            inviteTokenHash: 1,
+            joinRequest: 1,
+            declinedUserIds: 1,
+            inviteFailedAttempts: 1,
+          },
         },
         { new: true },
       )
-      .select('+pairingCodeHash +pairingCodeExpiresAt +pairingCodeConsumedAt')
+      .select(PRIVATE_SELECT)
       .lean()
       .exec();
     return value ? toStoredCouple(value) : undefined;
@@ -225,17 +541,161 @@ export class MongoCouplesRepository implements CouplesRepository {
     pairingCodeHash: string,
     pairingCodeExpiresAt: Date,
     now: Date,
+    extras?: RotatePendingCouple,
   ): Promise<StoredCouple | undefined> {
+    const setFields: Record<string, unknown> = {
+      inviteKind: extras?.inviteKind ?? 'legacy',
+      pairingCodeHash,
+      pairingCodeExpiresAt,
+      inviteFailedAttempts: 0,
+      declinedUserIds: [],
+      updatedAt: now,
+    };
+    const unsetFields: Record<string, 1> = {
+      pairingCodeConsumedAt: 1,
+      joinRequest: 1,
+    };
+    if (extras?.inviteTokenHash) {
+      setFields.inviteTokenHash = extras.inviteTokenHash;
+    } else {
+      unsetFields.inviteTokenHash = 1;
+    }
     const value = await this.model
       .findOneAndUpdate(
         { _id: id, status: 'pending' },
         {
-          $set: { pairingCodeHash, pairingCodeExpiresAt, updatedAt: now },
-          $unset: { pairingCodeConsumedAt: 1 },
+          $set: setFields,
+          $unset: unsetFields,
         },
         { new: true },
       )
-      .select('+pairingCodeHash +pairingCodeExpiresAt +pairingCodeConsumedAt')
+      .select(PRIVATE_SELECT)
+      .lean()
+      .exec();
+    return value ? toStoredCouple(value) : undefined;
+  }
+
+  async setJoinRequest(
+    id: string,
+    request: CoupleJoinRequest,
+    now: Date,
+  ): Promise<StoredCouple | undefined> {
+    const value = await this.model
+      .findOneAndUpdate(
+        {
+          _id: id,
+          status: 'pending',
+          pairingCodeExpiresAt: { $gt: now },
+          userIds: { $size: 1, $ne: request.userId },
+          declinedUserIds: { $ne: request.userId },
+          $or: [
+            { joinRequest: { $exists: false } },
+            { 'joinRequest.expiresAt': { $lte: now } },
+            { 'joinRequest.userId': request.userId },
+          ],
+        },
+        {
+          $set: { joinRequest: request, updatedAt: now },
+        },
+        { new: true },
+      )
+      .select(PRIVATE_SELECT)
+      .lean()
+      .exec();
+    return value ? toStoredCouple(value) : undefined;
+  }
+
+  async clearJoinRequest(
+    id: string,
+    requesterUserId: string,
+    options: { addDeclined?: boolean; burnInvite?: boolean },
+    now: Date,
+  ): Promise<StoredCouple | undefined> {
+    const update: Record<string, unknown> = {
+      $unset: {
+        joinRequest: 1,
+        ...(options.burnInvite ? { pairingCodeHash: 1, inviteTokenHash: 1 } : {}),
+      },
+      $set: {
+        updatedAt: now,
+        ...(options.burnInvite ? { status: 'unpaired' } : {}),
+      },
+    };
+    if (options.addDeclined) {
+      update.$addToSet = { declinedUserIds: requesterUserId };
+    }
+    const value = await this.model
+      .findOneAndUpdate(
+        { _id: id, status: 'pending', 'joinRequest.userId': requesterUserId },
+        update,
+        { new: true },
+      )
+      .select(PRIVATE_SELECT)
+      .lean()
+      .exec();
+    return value ? toStoredCouple(value) : undefined;
+  }
+
+  async incrementFailedAttempts(
+    id: string,
+    maxAttempts: number,
+    now: Date,
+  ): Promise<{ burned: boolean; attempts: number }> {
+    const updated = await this.model
+      .findOneAndUpdate(
+        { _id: id, status: 'pending' },
+        { $inc: { inviteFailedAttempts: 1 }, $set: { updatedAt: now } },
+        { new: true },
+      )
+      .select(PRIVATE_SELECT)
+      .lean()
+      .exec();
+    if (!updated) return { burned: false, attempts: 0 };
+    const attempts =
+      typeof updated.inviteFailedAttempts === 'number' ? updated.inviteFailedAttempts : 0;
+    if (attempts >= maxAttempts) {
+      await this.markUnpaired(id, now);
+      return { burned: true, attempts };
+    }
+    return { burned: false, attempts };
+  }
+
+  async approveJoinRequest(
+    id: string,
+    ownerUserId: string,
+    requesterUserId: string,
+    now: Date,
+  ): Promise<StoredCouple | undefined> {
+    const value = await this.model
+      .findOneAndUpdate(
+        {
+          _id: id,
+          status: 'pending',
+          createdByUserId: ownerUserId,
+          pairingCodeExpiresAt: { $gt: now },
+          'joinRequest.userId': requesterUserId,
+          'joinRequest.expiresAt': { $gt: now },
+          userIds: { $size: 1, $ne: requesterUserId },
+        },
+        {
+          $push: { userIds: requesterUserId },
+          $set: {
+            status: 'connected',
+            pairingCodeConsumedAt: now,
+            connectedAt: now,
+            updatedAt: now,
+          },
+          $unset: {
+            pairingCodeHash: 1,
+            inviteTokenHash: 1,
+            joinRequest: 1,
+            declinedUserIds: 1,
+            inviteFailedAttempts: 1,
+          },
+        },
+        { new: true },
+      )
+      .select(PRIVATE_SELECT)
       .lean()
       .exec();
     return value ? toStoredCouple(value) : undefined;
@@ -243,8 +703,21 @@ export class MongoCouplesRepository implements CouplesRepository {
 
   async markUnpaired(id: string, now: Date): Promise<StoredCouple | undefined> {
     const value = await this.model
-      .findByIdAndUpdate(id, { $set: { status: 'unpaired', updatedAt: now } }, { new: true })
-      .select('+pairingCodeHash +pairingCodeExpiresAt +pairingCodeConsumedAt')
+      .findByIdAndUpdate(
+        id,
+        {
+          $set: { status: 'unpaired', updatedAt: now },
+          $unset: {
+            pairingCodeHash: 1,
+            inviteTokenHash: 1,
+            joinRequest: 1,
+            declinedUserIds: 1,
+            inviteFailedAttempts: 1,
+          },
+        },
+        { new: true },
+      )
+      .select(PRIVATE_SELECT)
       .lean()
       .exec();
     return value ? toStoredCouple(value) : undefined;

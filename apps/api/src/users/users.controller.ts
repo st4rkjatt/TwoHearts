@@ -121,6 +121,32 @@ export class UsersController {
       }
     }
     const user = await this.usersService.updateById(currentUser.id, changes);
+    const partnerVisibleChanged =
+      'characterId' in changes ||
+      'outfitId' in changes ||
+      'avatarLook' in changes ||
+      'livingRoomId' in changes ||
+      'sex' in changes ||
+      'displayName' in changes;
+    if (partnerVisibleChanged && this.couplesService && this.gateway) {
+      try {
+        const couple = await this.couplesService.getMyCouple(currentUser);
+        if (couple?.status === 'connected' && couple.partner) {
+          this.gateway.broadcastPartnerProfile(couple.partner.id, {
+            userId: user.id,
+            displayName: user.displayName,
+            ...(user.sex ? { sex: user.sex } : {}),
+            ...(user.avatarLook ? { avatarLook: user.avatarLook } : {}),
+            ...(user.characterId ? { characterId: user.characterId } : {}),
+            ...(user.outfitId ? { outfitId: user.outfitId } : {}),
+            ...(user.livingRoomId ? { livingRoomId: user.livingRoomId } : {}),
+            updatedAt: user.updatedAt.toISOString(),
+          });
+        }
+      } catch {
+        // Profile save already succeeded; transient socket errors must not fail the PATCH.
+      }
+    }
     return { success: true, data: { user: this.usersService.toPublicUser(user) } };
   }
 

@@ -62,6 +62,22 @@ function html(markdown: string): string {
 export const privacyPage = () =>
   page('Privacy policy', html(PRIVACY_POLICY.replace(/^# .*\n/, '')));
 
+/**
+ * Where an invite link leads: chats make only web links tappable, not the app's own. The secret stands behind
+ * the #, so it never reaches the server or its records; the page hands it to the app.
+ */
+export const joinPage = () =>
+  page(
+    'Your partner is waiting',
+    `<p>Open this invite in Feelmii to connect the two of you.</p>
+<p><a id="open" href="twohearts://pairing" style="display:inline-block;padding:.8rem 1.6rem;border-radius:2rem;background:#B8066F;color:#fff;text-decoration:none;font-weight:700">Open Feelmii</a></p>
+<p>Nothing happens? Install Feelmii first, sign in, and tap the link again, or type the code your partner sent you.</p>
+<script>
+var t=/[#&]t=([A-Za-z0-9_-]{32,128})/.exec(location.hash);
+if(t){var a=document.getElementById('open');a.href='twohearts://pairing?t='+t[1];location.replace(a.href)}
+</script>`,
+  );
+
 export const deleteAccountPage = () =>
   page(
     'Delete your Feelmii account',

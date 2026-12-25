@@ -3,6 +3,17 @@ import { HydratedDocument } from 'mongoose';
 
 export type CoupleDocument = HydratedDocument<Couple>;
 export type CoupleStatus = 'pending' | 'connected' | 'unpaired';
+export type CoupleInviteKind = 'legacy' | 'standard';
+export type InviteSource = 'code' | 'link' | 'qr';
+
+export interface CoupleJoinRequest {
+  userId: string;
+  requestedAt: Date;
+  matchCode: string;
+  matchEmoji: string;
+  source: InviteSource;
+  expiresAt: Date;
+}
 
 @Schema({ collection: 'couples', timestamps: true })
 export class Couple {
@@ -19,14 +30,29 @@ export class Couple {
   @Prop({ required: true, index: true })
   createdByUserId!: string;
 
-  @Prop({ required: true, select: false, index: true })
-  pairingCodeHash!: string;
+  @Prop({ type: String, enum: ['legacy', 'standard'], default: 'legacy' })
+  inviteKind?: CoupleInviteKind;
 
-  @Prop({ required: true, select: false })
-  pairingCodeExpiresAt!: Date;
+  @Prop({ type: String, select: false })
+  pairingCodeHash?: string;
+
+  @Prop({ type: String, select: false })
+  inviteTokenHash?: string;
+
+  @Prop({ type: Date, select: false })
+  pairingCodeExpiresAt?: Date;
 
   @Prop({ type: Date, select: false })
   pairingCodeConsumedAt?: Date;
+
+  @Prop({ type: Number, default: 0, select: false })
+  inviteFailedAttempts?: number;
+
+  @Prop({ type: [String], default: [], select: false })
+  declinedUserIds?: string[];
+
+  @Prop({ type: Object, select: false })
+  joinRequest?: CoupleJoinRequest;
 
   @Prop({ type: Date })
   connectedAt?: Date;
@@ -34,4 +60,36 @@ export class Couple {
 
 export const CoupleSchema = SchemaFactory.createForClass(Couple);
 CoupleSchema.index({ status: 1, userIds: 1 });
-CoupleSchema.index({ pairingCodeHash: 1, status: 1 });
+CoupleSchema.index(
+  { userIds: 1 },
+  {
+    name: 'one_active_couple_per_user',
+    unique: true,
+    partialFilterExpression: { status: { $in: ['pending', 'connected'] } },
+  },
+);
+CoupleSchema.index(
+  { pairingCodeHash: 1 },
+  {
+    name: 'pending_pairing_code',
+    unique: true,
+    partialFilterExpression: { status: 'pending', pairingCodeHash: { $type: 'string' } },
+  },
+);
+CoupleSchema.index(
+  { inviteTokenHash: 1 },
+  {
+    name: 'pending_invite_token',
+    unique: true,
+    partialFilterExpression: { status: 'pending', inviteTokenHash: { $type: 'string' } },
+  },
+);
+CoupleSchema.index({ 'joinRequest.userId': 1, status: 1 });
+CoupleSchema.index(
+  { pairingCodeExpiresAt: 1 },
+  {
+    name: 'expired_invites',
+    expireAfterSeconds: 0,
+    partialFilterExpression: { status: 'pending' },
+  },
+);

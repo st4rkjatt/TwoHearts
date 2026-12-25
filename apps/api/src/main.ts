@@ -4,6 +4,7 @@ import './config/load-runtime-environment';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 import { loadEnvironment } from '@twohearts/config';
 
@@ -14,7 +15,12 @@ import { sanitizeLogContext } from './observability/safe-log';
 
 async function bootstrap(): Promise<void> {
   const environment = loadEnvironment(process.env);
-  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bufferLogs: true,
+  });
+  // Google's front end stands before the server and adds the caller's address last. Without this everyone
+  // seems to call from the same address, and the limit on trying partner codes would be shared by all.
+  app.set('trust proxy', 1);
   const logger = new Logger('TwoHeartsApi');
 
   app.enableShutdownHooks();
