@@ -11,6 +11,8 @@ import { DrawingsModule } from './drawings/drawings.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { MoodDaysModule } from './mood-days/mood-days.module';
 import { TalkModule } from './talk/talk.module';
+import { AccountDeletionModule } from './account-deletion/account-deletion.module';
+import { LegalModule } from './legal/legal.module';
 
 @Module({
   imports: [
@@ -27,6 +29,8 @@ import { TalkModule } from './talk/talk.module';
     NotificationsModule,
     TalkModule,
     MoodDaysModule,
+    AccountDeletionModule,
+    LegalModule,
   ],
 })
 export class AppModule {}

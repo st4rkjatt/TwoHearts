@@ -24,6 +24,9 @@ const PUBLIC_ROUTES = new Set([
   'post /auth/reset-password',
   'get /health/live',
   'get /health/ready',
+  // The privacy policy and how to delete an account: the Play Store links here.
+  'get /privacy',
+  'get /delete-account',
   // Signed by a per-device secret instead of a login; see NotificationsController.
   'post /notifications/devices/overlay-hug',
 ]);
