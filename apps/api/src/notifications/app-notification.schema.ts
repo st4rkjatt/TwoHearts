@@ -4,7 +4,7 @@ import { HydratedDocument } from 'mongoose';
 export type AppNotificationDocument = HydratedDocument<AppNotification>;
 export type AppNotificationKind =
   'drawing' | 'love-note' | 'chat' | 'reaction' | 'pairing' | 'mood' | 'interaction';
-export type AppNotificationFilter = 'all' | 'unread' | 'drawing' | 'notes';
+export type AppNotificationFilter = 'all' | 'unread' | 'drawing' | 'notes' | 'moods' | 'partner';
 export type AppNotificationTargetRoute = '/drawing' | '/chat' | '/home' | '/pairing';
 
 @Schema({ collection: 'app_notifications', timestamps: true })

@@ -40,7 +40,7 @@ export class NotificationsController {
   async list(@CurrentUser() user: AuthenticatedRequestUser, @Query() query: ListNotificationsDto) {
     return {
       success: true,
-      data: await this.notifications.listInbox(user.id, query.limit, query.filter),
+      data: await this.notifications.listInbox(user.id, query.limit, query.filter, query.before),
     };
   }
 
@@ -71,6 +71,15 @@ export class NotificationsController {
     };
   }
 
+  @Delete('read')
+  @UseGuards(JwtAccessGuard)
+  async clearRead(@CurrentUser() user: AuthenticatedRequestUser) {
+    return {
+      success: true,
+      data: await this.notifications.clearReadNotifications(user.id),
+    };
+  }
+
   @Post('devices')
   @UseGuards(JwtAccessGuard)
   async registerDevice(
@@ -91,6 +100,16 @@ export class NotificationsController {
   ) {
     await this.notifications.revokeDeviceInstallation(input.installationId, input.token);
     return { success: true, data: { removed: true } };
+  }
+
+  // After 'read' and 'devices', which it would otherwise take for an id.
+  @Delete(':id')
+  @UseGuards(JwtAccessGuard)
+  async removeOne(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string) {
+    return {
+      success: true,
+      data: await this.notifications.deleteNotification(user.id, id),
+    };
   }
 
   @Post('devices/overlay-hug')

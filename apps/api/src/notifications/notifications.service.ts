@@ -75,8 +75,33 @@ export class NotificationsService {
     }
   }
 
-  async listInbox(userId: string, limit = 30, filter: AppNotificationFilter = 'all') {
-    return this.appNotifications.listForUser(userId, Math.min(50, Math.max(1, limit)), filter);
+  async listInbox(
+    userId: string,
+    limit = 30,
+    filter: AppNotificationFilter = 'all',
+    before?: string,
+  ) {
+    const parsedBefore = before?.trim() ? new Date(before) : undefined;
+    const validBefore =
+      parsedBefore && Number.isFinite(parsedBefore.getTime()) ? parsedBefore : undefined;
+    return this.appNotifications.listForUser(
+      userId,
+      Math.min(50, Math.max(1, limit)),
+      filter,
+      validBefore,
+    );
+  }
+
+  async deleteNotification(userId: string, id: string) {
+    const result = await this.appNotifications.deleteById(userId, id);
+    if (!result.deleted) {
+      throw new ForbiddenException('Notification is not available');
+    }
+    return { deleted: true, id, unreadCount: result.unreadCount };
+  }
+
+  async clearReadNotifications(userId: string) {
+    return this.appNotifications.deleteRead(userId);
   }
 
   async unreadCount(userId: string) {

@@ -39,7 +39,12 @@ export interface AppNotificationsRepository {
     userId: string,
     limit: number,
     filter: AppNotificationFilter,
-  ): Promise<{ notifications: StoredAppNotification[]; unreadCount: number }>;
+    before?: Date,
+  ): Promise<{
+    notifications: StoredAppNotification[];
+    unreadCount: number;
+    nextCursor?: string;
+  }>;
   countUnread(userId: string): Promise<number>;
   markRead(
     userId: string,
@@ -52,6 +57,8 @@ export interface AppNotificationsRepository {
     entityId: string,
     now: Date,
   ): Promise<number>;
+  deleteById(userId: string, id: string): Promise<{ deleted: boolean; unreadCount: number }>;
+  deleteRead(userId: string): Promise<{ deletedCount: number; unreadCount: number }>;
   deleteByEntity(
     kind: AppNotificationKind,
     entityId: string,
@@ -103,6 +110,12 @@ function matchesFilter(item: StoredAppNotification, filter: AppNotificationFilte
   if (filter === 'notes') {
     return item.kind === 'love-note' || item.kind === 'chat' || item.kind === 'reaction';
   }
+  if (filter === 'moods') {
+    return item.kind === 'mood' || item.kind === 'interaction';
+  }
+  if (filter === 'partner') {
+    return item.kind === 'pairing';
+  }
   return true;
 }
 
@@ -128,13 +141,19 @@ export class InMemoryAppNotificationsRepository implements AppNotificationsRepos
     return { notification, created: true };
   }
 
-  async listForUser(userId: string, limit: number, filter: AppNotificationFilter) {
+  async listForUser(userId: string, limit: number, filter: AppNotificationFilter, before?: Date) {
     const userItems = [...this.items.values()]
       .filter((item) => item.userId === userId)
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
     const unreadCount = userItems.filter((item) => !item.readAt).length;
-    const notifications = userItems.filter((item) => matchesFilter(item, filter)).slice(0, limit);
-    return { notifications, unreadCount };
+    const filtered = userItems.filter(
+      (item) =>
+        matchesFilter(item, filter) && (!before || item.createdAt.getTime() < before.getTime()),
+    );
+    const hasMore = filtered.length > limit;
+    const notifications = filtered.slice(0, limit);
+    const nextCursor = hasMore ? notifications.at(-1)?.createdAt.toISOString() : undefined;
+    return { notifications, unreadCount, ...(nextCursor ? { nextCursor } : {}) };
   }
 
   async countUnread(userId: string) {
@@ -166,6 +185,26 @@ export class InMemoryAppNotificationsRepository implements AppNotificationsRepos
       }
     }
     return this.countUnread(userId);
+  }
+
+  async deleteById(userId: string, id: string) {
+    const existing = this.items.get(id);
+    if (!existing || existing.userId !== userId) {
+      return { deleted: false, unreadCount: await this.countUnread(userId) };
+    }
+    this.items.delete(id);
+    return { deleted: true, unreadCount: await this.countUnread(userId) };
+  }
+
+  async deleteRead(userId: string) {
+    let deletedCount = 0;
+    for (const [id, item] of this.items.entries()) {
+      if (item.userId === userId && item.readAt) {
+        this.items.delete(id);
+        deletedCount += 1;
+      }
+    }
+    return { deletedCount, unreadCount: await this.countUnread(userId) };
   }
 
   async markAllRead(userId: string, now: Date) {
@@ -235,17 +274,28 @@ export class MongoAppNotificationsRepository implements AppNotificationsReposito
     }
   }
 
-  async listForUser(userId: string, limit: number, filter: AppNotificationFilter) {
+  async listForUser(userId: string, limit: number, filter: AppNotificationFilter, before?: Date) {
     const query: Record<string, unknown> = { userId };
     if (filter === 'unread') query.readAt = { $exists: false };
     else if (filter === 'drawing') query.kind = 'drawing';
     else if (filter === 'notes') query.kind = { $in: ['love-note', 'chat', 'reaction'] };
+    else if (filter === 'moods') query.kind = { $in: ['mood', 'interaction'] };
+    else if (filter === 'partner') query.kind = 'pairing';
+    if (before) query.createdAt = { $lt: before };
 
     const [values, unreadCount] = await Promise.all([
-      this.model.find(query).sort({ createdAt: -1, _id: -1 }).limit(limit).lean().exec(),
+      this.model
+        .find(query)
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(limit + 1)
+        .lean()
+        .exec(),
       this.countUnread(userId),
     ]);
-    return { notifications: values.map(toStored), unreadCount };
+    const hasMore = values.length > limit;
+    const notifications = values.slice(0, limit).map(toStored);
+    const nextCursor = hasMore ? notifications.at(-1)?.createdAt.toISOString() : undefined;
+    return { notifications, unreadCount, ...(nextCursor ? { nextCursor } : {}) };
   }
 
   async countUnread(userId: string) {
@@ -272,6 +322,22 @@ export class MongoAppNotificationsRepository implements AppNotificationsReposito
       .updateMany({ userId, kind, entityId, readAt: { $exists: false } }, { $set: { readAt: now } })
       .exec();
     return this.countUnread(userId);
+  }
+
+  async deleteById(userId: string, id: string) {
+    if (!isValidObjectId(id)) {
+      return { deleted: false, unreadCount: await this.countUnread(userId) };
+    }
+    const result = await this.model.deleteOne({ _id: id, userId }).exec();
+    return { deleted: (result.deletedCount ?? 0) > 0, unreadCount: await this.countUnread(userId) };
+  }
+
+  async deleteRead(userId: string) {
+    const result = await this.model.deleteMany({ userId, readAt: { $exists: true } }).exec();
+    return {
+      deletedCount: result.deletedCount ?? 0,
+      unreadCount: await this.countUnread(userId),
+    };
   }
 
   async markAllRead(userId: string, now: Date) {

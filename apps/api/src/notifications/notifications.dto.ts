@@ -16,7 +16,10 @@ import type { AppNotificationFilter } from './app-notification.schema';
 
 export class ListNotificationsDto {
   @IsOptional() @Type(() => Number) @IsNumber() @Min(1) @Max(50) limit?: number;
-  @IsOptional() @IsIn(['all', 'unread', 'drawing', 'notes']) filter?: AppNotificationFilter;
+  @IsOptional()
+  @IsIn(['all', 'unread', 'drawing', 'notes', 'moods', 'partner'])
+  filter?: AppNotificationFilter;
+  @IsOptional() @IsString() @MaxLength(64) before?: string;
 }
 
 export class RegisterNotificationDeviceDto {
