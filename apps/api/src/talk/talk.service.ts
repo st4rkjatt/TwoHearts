@@ -7,6 +7,7 @@ import { type LivingRoomId } from '../users/rooms';
 import { UsersService } from '../users/users.service';
 import { type AvatarLook } from '../users/wardrobe';
 import { TalkActionInput } from './talk-actions';
+import type { FightInput, PublicFightMove } from './talk-fights';
 import {
   FEELING_LIFETIME_MS,
   KeepFeelingInput,
@@ -285,6 +286,21 @@ export class TalkService implements OnModuleInit {
     if (couple?.id !== input.coupleId) return undefined;
     const { feelings } = await this.sessions.ensure(couple.id);
     return toPublicFeeling(feelings[couple.partner.id], new Date()) && couple.partner.id;
+  }
+
+  /** A move in a play fight: only while the two are together on this visit. Nothing is kept. */
+  async fight(userId: string, input: FightInput): Promise<{ members: string[]; move: PublicFightMove } | undefined> {
+    const couple = await this.connectedCouple(userId);
+    if (couple?.id !== input.coupleId) return undefined;
+    const session = await this.sessions.ensure(couple.id);
+    const at = new Date();
+    const visit = toPublicVisit(session.visit, at, session.awaySince);
+    if (visit?.id !== input.visitId || visit.state !== 'together') return undefined;
+    const { clientActionId: id, fightId, coupleId, visitId, kind, move, amount } = input;
+    return {
+      members: [userId, couple.partner.id],
+      move: { id, fightId, coupleId, visitId, kind, move, amount, from: userId, at: at.toISOString() },
+    };
   }
 
   /** A gift in the partner's delivery box. It waits there, however long they are away. */

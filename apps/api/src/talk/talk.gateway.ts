@@ -15,6 +15,7 @@ import { socketOptions } from '../messages/socket-origin';
 import { userRoom } from '../messages/socket-rooms';
 import { parseTalkAction, TalkActionInput } from './talk-actions';
 import { parseKeepFeeling, parseSetFeeling } from './talk-feelings';
+import { parseFight } from './talk-fights';
 import { parseAnswerMoment, parseAskMoment, parsePlayMoment } from './talk-moments';
 import { parseSetPosture } from './talk-postures';
 import { parsePickUpFlower, parseSendFlower } from './talk-flowers';
@@ -40,6 +41,8 @@ const FEELINGS_PER_MINUTE = 30;
 const TEASES_PER_MINUTE = 12;
 const POSTURES_PER_MINUTE = 30;
 const MOMENTS_PER_MINUTE = 40;
+/** A fight sends how fast one taps a few times a second. */
+const FIGHT_MOVES_PER_MINUTE = 240;
 const FLOWER_ACTIONS_PER_MINUTE = 30;
 const KNOCKS_PER_MINUTE = 10;
 const VISIT_ACTIONS_PER_MINUTE = 60;
@@ -57,6 +60,7 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   private readonly teaseLimit = new MessageRateLimiter(TEASES_PER_MINUTE, 60_000);
   private readonly postureLimit = new MessageRateLimiter(POSTURES_PER_MINUTE, 60_000);
   private readonly momentLimit = new MessageRateLimiter(MOMENTS_PER_MINUTE, 60_000);
+  private readonly fightLimit = new MessageRateLimiter(FIGHT_MOVES_PER_MINUTE, 60_000);
   private readonly flowerLimit = new MessageRateLimiter(FLOWER_ACTIONS_PER_MINUTE, 60_000);
   private readonly knockLimit = new MessageRateLimiter(KNOCKS_PER_MINUTE, 60_000);
   /** Apart from knocking: ending a moment must always be possible. */
@@ -204,6 +208,28 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     return this.act(client, this.momentLimit, parseAnswerMoment(body), (userId, input) =>
       this.talk.answerMoment(userId, input),
     );
+  }
+
+  /** One move in a play fight, to both phones with the server's time: each sees the other's at once. */
+  @SubscribeMessage('talk:fight')
+  fight(
+    @ConnectedSocket() client: TalkSocket,
+    @MessageBody() body: unknown,
+  ): Promise<{ ok: boolean }> {
+    return this.inOrder(client, async () => {
+      const { userId } = client.data;
+      const input = parseFight(body);
+      if (!userId || !input) return { ok: false };
+      try {
+        this.fightLimit.assertAllowed(userId);
+        const sent = await this.talk.fight(userId, input);
+        if (!sent) return { ok: false };
+        for (const member of sent.members) this.server?.to(userRoom(member)).emit('talk:fight', sent.move);
+        return { ok: true };
+      } catch {
+        return { ok: false };
+      }
+    });
   }
 
   @SubscribeMessage('talk:flower:send')
