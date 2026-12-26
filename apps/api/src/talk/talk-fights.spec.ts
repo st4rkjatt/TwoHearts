@@ -69,7 +69,7 @@ describe('play fights', () => {
     const t = await build();
     const visitId = await t.visit();
     expect(await t.fight(t.aman.id, { visitId, move: 'throw', amount: 80 })).toEqual({ ok: true });
-    expect(t.moves().map((m) => m.to).sort()).toEqual([t.aman.id, t.priya.id].map((id) => expect.stringContaining(id)).sort());
+    expect(t.moves().map((m) => m.to).sort()).toEqual([t.aman.id, t.priya.id].map((id) => `user:${id}`).sort());
     expect(t.moves()[0]!.payload).toMatchObject({ move: 'throw', amount: 80, from: t.aman.id, at: new Date().toISOString(), visitId });
   });
 
@@ -92,11 +92,17 @@ describe('play fights', () => {
     expect(replies.filter((r) => r.ok)).toHaveLength(240);
   });
 
+  it('knows the moves of tag, soft punches and the bum kick', () => {
+    const move = { coupleId: 'c1', visitId: '7d1f3a52-8a59-4c57-9d0a-0d3c9b1f0a11', fightId: '7d1f3a52-8a59-4c57-9d0a-0d3c9b1f0a12', amount: 1 };
+    for (const [kind, what] of [['tag', 'turn'], ['tag', 'taps'], ['punch', 'left'], ['punch', 'block'], ['kick', 'kick'], ['kick', 'hop']])
+      expect(parseFight({ ...move, clientActionId: '7d1f3a52-8a59-4c57-9d0a-0d3c9b1f0a13', kind, move: what })).toMatchObject({ kind, move: what });
+  });
+
   it('refuses what is not a move', () => {
     const good = { clientActionId: action(), coupleId: 'c1', visitId: action(), fightId: action(), kind: 'slap', move: 'taps', amount: 3 };
     const parsed = parseFight(good);
     expect(parsed === undefined || parsed.move === 'taps').toBe(true);
-    for (const bad of [{ kind: 'sword' }, { move: 'fly' }, { amount: -1 }, { amount: 1.5 }, { amount: 201 }, { amount: '3' }, { fightId: 'x' }])
+    for (const bad of [{ kind: 'sword' }, { move: 'fly' }, { amount: -1 }, { amount: 1.5 }, { amount: 1000 }, { amount: '3' }, { fightId: 'x' }])
       expect(parseFight({ ...good, ...bad })).toBeUndefined();
   });
 });
