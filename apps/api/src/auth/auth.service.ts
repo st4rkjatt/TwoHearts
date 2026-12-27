@@ -3,10 +3,11 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { SignupDto } from '../users/users.dto';
 import { StoredUser, USERS_REPOSITORY, UsersRepository } from '../users/users.repository';
@@ -14,7 +15,8 @@ import { PublicUser, UsersService } from '../users/users.service';
 import { AuthTokenPayload, TokenKind } from './auth.types';
 import { FirebaseGoogleIdentity } from './firebase-google-identity';
 import { AuthRateLimiter } from './auth-rate-limiter';
-import { NoopRecoveryNotifier, RecoveryNotifier } from './recovery-notifier';
+import { hashPassword, verifyPassword } from './passwords';
+import { RECOVERY_NOTIFIER, RecoveryNotifier, RESET_MINUTES } from './recovery-notifier';
 import { LoginDto, ResetPasswordDto } from '../users/users.dto';
 
 export interface AuthTokens {
@@ -29,29 +31,15 @@ export interface AuthResult extends AuthTokens {
 
 export const ACCESS_TOKEN_SECONDS = 900;
 const REFRESH_TOKEN_SECONDS = 60 * 60 * 24 * 30;
-const RESET_TOKEN_SECONDS = 60 * 30;
+const RESET_TOKEN_MS = RESET_MINUTES * 60 * 1000;
+/** Told when every session of a person ends at once: a new password was set. */
+export type SessionsEndedListener = (userId: string) => unknown;
 
-function accountName(email: string): string {
-  return email.split('@', 1)[0]?.trim().slice(0, 80) || 'TwoHearts member';
-}
+/** Until they say what their partner calls them. The partner sees it, so it is nothing out of the email. */
+const NEW_NAME = 'Feelmii member';
 
 function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
-}
-
-function hashPassword(password: string): string {
-  const salt = randomBytes(16).toString('hex');
-  const derivedKey = scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derivedKey}`;
-}
-
-function verifyPassword(password: string, encoded?: string): boolean {
-  if (!encoded) return false;
-  const [salt, expected] = encoded.split(':');
-  if (!salt || !expected) return false;
-  const actual = scryptSync(password, salt, 64);
-  const expectedBuffer = Buffer.from(expected, 'hex');
-  return expectedBuffer.length === actual.length && timingSafeEqual(actual, expectedBuffer);
 }
 
 @Injectable()
@@ -60,19 +48,28 @@ export class AuthService {
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
     @Inject(USERS_REPOSITORY) private readonly repository: UsersRepository,
-    @Inject(NoopRecoveryNotifier) private readonly recoveryNotifier: RecoveryNotifier,
+    @Inject(RECOVERY_NOTIFIER) private readonly recoveryNotifier: RecoveryNotifier,
     private readonly rateLimiter: AuthRateLimiter,
     private readonly googleIdentity: FirebaseGoogleIdentity = new FirebaseGoogleIdentity(),
   ) {}
+
+  private readonly sessionsEnded: SessionsEndedListener[] = [];
+
+  onSessionsEnded(listener: SessionsEndedListener): void {
+    this.sessionsEnded.push(listener);
+  }
 
   async signup(input: SignupDto): Promise<AuthResult> {
     this.rateLimiter.check(`signup:${input.email}`, 3, 15 * 60 * 1000);
     const user = await this.usersService.create({
       email: input.email,
-      passwordHash: hashPassword(input.password),
-      displayName: input.displayName ?? accountName(input.email),
+      passwordHash: await hashPassword(input.password),
+      displayName: input.displayName ?? NEW_NAME,
       city: input.city ?? '',
       ...(input.avatarLook ? { avatarLook: input.avatarLook } : {}),
+      ...(input.acceptedTerms
+        ? { termsVersion: input.acceptedTerms, termsAcceptedAt: new Date() }
+        : {}),
     });
     return this.issueTokens(user);
   }
@@ -80,7 +77,7 @@ export class AuthService {
   async login(input: LoginDto): Promise<AuthResult> {
     this.rateLimiter.check(`login:${input.email}`, 5, 15 * 60 * 1000);
     const user = await this.usersService.findByEmail(input.email);
-    if (!user || !verifyPassword(input.password, user.passwordHash)) {
+    if (!(await verifyPassword(input.password, user?.passwordHash)) || !user) {
       throw new UnauthorizedException('Invalid email or password');
     }
     return this.issueTokens(user);
@@ -100,11 +97,10 @@ export class AuthService {
       if (existingAccount.firebaseUid || !existingAccount.passwordHash) {
         throw new UnauthorizedException('This Google account could not be connected.');
       }
-      if (!password)
-        throw new ConflictException('Enter your TwoHearts password to connect Google.');
+      if (!password) throw new ConflictException('Enter your Feelmii password to connect Google.');
       this.rateLimiter.check(`login:${email}`, 5, 15 * 60 * 1000);
-      if (!verifyPassword(password, existingAccount.passwordHash)) {
-        throw new UnauthorizedException('Incorrect TwoHearts password.');
+      if (!(await verifyPassword(password, existingAccount.passwordHash))) {
+        throw new UnauthorizedException('Incorrect Feelmii password.');
       }
       const linked = await this.repository.linkFirebaseUid(
         existingAccount.id,
@@ -120,14 +116,14 @@ export class AuthService {
       user = await this.usersService.create({
         email,
         firebaseUid: identity.uid,
-        displayName: identity.name?.trim().slice(0, 80) || accountName(email),
+        displayName: identity.name?.trim().slice(0, 80) || NEW_NAME,
         city: '',
       });
     } catch (error) {
       if (!(error instanceof ConflictException)) throw error;
       const concurrent = await this.repository.findByFirebaseUid(identity.uid);
       if (concurrent) return this.issueTokens(concurrent, googleProfile);
-      throw new ConflictException('Enter your TwoHearts password to connect Google.');
+      throw new ConflictException('Enter your Feelmii password to connect Google.');
     }
     return this.issueTokens(user, googleProfile);
   }
@@ -153,42 +149,42 @@ export class AuthService {
     return this.issueTokens(user);
   }
 
-  async requestPasswordReset(email: string): Promise<{ message: string }> {
-    this.rateLimiter.check(`recovery:${email}`, 3, 15 * 60 * 1000);
-    const user = await this.usersService.findByEmail(email);
-    if (user) {
-      const token = randomBytes(32).toString('hex');
-      await this.repository.updateById(user.id, {
-        passwordResetTokenHash: hashToken(token),
-        passwordResetExpiresAt: new Date(Date.now() + RESET_TOKEN_SECONDS * 1000),
-      });
-      await this.recoveryNotifier.deliver(user.email, token);
+  /** The same answer, as fast, whether or not the address has an account. */
+  async requestPasswordReset(email: string, ip?: string): Promise<{ message: string }> {
+    if (!this.recoveryNotifier.ready) {
+      throw new ServiceUnavailableException('Password emails are not available right now.');
     }
+    this.rateLimiter.check(`recovery:${email}`, 3, 15 * 60 * 1000);
+    if (ip) this.rateLimiter.check(`recovery-ip:${ip}`, 20, 60 * 60 * 1000);
+    void this.sendRecovery(email).catch(() => undefined);
     return { message: 'If an account exists, recovery instructions will be sent.' };
   }
 
-  async resetPassword(input: ResetPasswordDto): Promise<{ message: string }> {
-    const users = await this.findUserByResetToken(input.token);
-    if (!users) throw new UnauthorizedException('Invalid or expired recovery token');
-    await this.repository.updateById(users.id, {
-      passwordHash: hashPassword(input.newPassword),
-      passwordResetTokenHash: undefined,
-      passwordResetExpiresAt: undefined,
-      refreshTokenHash: undefined,
-      refreshTokenExpiresAt: undefined,
+  private async sendRecovery(email: string): Promise<void> {
+    const user = await this.usersService.findByEmail(email);
+    if (!user || user.switchedOffAt) return;
+    const token = randomBytes(32).toString('hex');
+    // The newest link replaces an earlier one.
+    await this.repository.updateById(user.id, {
+      passwordResetTokenHash: hashToken(token),
+      passwordResetExpiresAt: new Date(Date.now() + RESET_TOKEN_MS),
     });
-    return { message: 'Password reset successfully.' };
+    await this.recoveryNotifier.deliver(user.email, token);
   }
 
-  private async findUserByResetToken(token: string): Promise<StoredUser | undefined> {
-    const candidate = await this.repository.findByResetTokenHash(hashToken(token));
-    if (
-      !candidate?.passwordResetExpiresAt ||
-      candidate.passwordResetExpiresAt.getTime() <= Date.now()
-    ) {
-      return undefined;
-    }
-    return candidate;
+  /** The link works once, also when it is opened on two phones at the same moment. */
+  async resetPassword(input: ResetPasswordDto, ip?: string): Promise<{ message: string }> {
+    if (ip) this.rateLimiter.check(`reset-ip:${ip}`, 30, 60 * 60 * 1000);
+    const user = await this.repository.useResetToken(
+      hashToken(input.token),
+      await hashPassword(input.newPassword),
+      new Date(),
+    );
+    if (!user) throw new UnauthorizedException('Invalid or expired recovery token');
+    // Whoever is signed in anywhere has to know the new password. A pass from before runs out by
+    // itself within ACCESS_TOKEN_SECONDS.
+    await Promise.allSettled(this.sessionsEnded.map(async (tell) => tell(user.id)));
+    return { message: 'Password reset successfully.' };
   }
 
   private async issueTokens(

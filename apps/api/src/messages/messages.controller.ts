@@ -13,6 +13,7 @@ import {
   StreamableFile,
   UploadedFile,
   UseInterceptors,
+  Optional,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 
@@ -20,7 +21,9 @@ import { JwtAccessGuard } from '../auth/auth.guard';
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { CouplesService } from '../couples/couples.service';
+import { PairMetrics } from '../metrics/pair-metrics';
 import { NotificationsService } from '../notifications/notifications.service';
+import { chatTag, noteTag, reactionAlertId, reactionTag } from '../notifications/push-alerts';
 import {
   ClearMessagesDto,
   DeleteMessageDto,
@@ -44,6 +47,7 @@ export class MessagesController {
     private readonly gateway: MessagesGateway,
     private readonly couples: CouplesService,
     private readonly notifications: NotificationsService,
+    @Optional() private readonly metrics?: PairMetrics,
   ) {}
 
   @Get()
@@ -109,6 +113,7 @@ export class MessagesController {
   ) {
     if (result.created) {
       this.gateway.broadcastCreated(result.message.coupleId, result.message);
+      this.metrics?.gesture(result.message.coupleId, user.id);
       try {
         const couple = await this.couples.getMyCouple(user);
         const recipientUserId = couple?.partner?.id;
@@ -127,6 +132,16 @@ export class MessagesController {
               notification: created.notification,
               unreadCount: created.unreadCount,
             });
+            const isNote = result.message.kind === 'love-note';
+            // Not waited for: the message is saved, whatever Google answers.
+            void this.notifications
+              .sendAlertPush(recipientUserId, isNote ? 'love-note' : 'message', {
+                alertId: result.message.id,
+                coupleId: result.message.coupleId,
+                route: `/chat?kind=${result.message.kind}&messageId=${encodeURIComponent(result.message.id)}`,
+                tag: (isNote ? noteTag : chatTag)(result.message.coupleId),
+              })
+              .catch(() => undefined);
           }
         }
       } catch {
@@ -149,6 +164,7 @@ export class MessagesController {
       await this.messages.hiddenFor(message.id),
     );
     if (input.emoji && message.senderUserId !== user.id) {
+      this.metrics?.gesture(message.coupleId, user.id);
       try {
         const created = await this.notifications.notifyMessageReaction({
           recipientUserId: message.senderUserId,
@@ -163,6 +179,14 @@ export class MessagesController {
             notification: created.notification,
             unreadCount: created.unreadCount,
           });
+          void this.notifications
+            .sendAlertPush(message.senderUserId, 'reaction', {
+              alertId: reactionAlertId(message.id),
+              coupleId: message.coupleId,
+              route: `/chat?kind=${message.kind}&messageId=${encodeURIComponent(message.id)}`,
+              tag: reactionTag(message.coupleId),
+            })
+            .catch(() => undefined);
         }
       } catch {
         // Notification creation must not fail reaction updates.
@@ -199,6 +223,18 @@ export class MessagesController {
   async seen(@CurrentUser() user: AuthenticatedRequestUser, @Body() input: SeenMessagesDto) {
     const { isNew, ...seen } = await this.messages.markSeen(user, input.upTo);
     if (isNew) this.gateway.broadcastSeen(seen);
+    try {
+      const read = await this.messages.readOf(
+        await this.notifications.unreadMessageIds(user.id, seen.coupleId),
+        seen,
+      );
+      if (read.length > 0) {
+        const unreadCount = await this.notifications.markMessagesRead(user.id, read);
+        this.gateway.broadcastNotificationRead(user.id, { unreadCount });
+      }
+    } catch {
+      // The eye on the message matters more than the badge, which the next look puts right.
+    }
     return { success: true, data: { upTo: seen.upTo } };
   }
 

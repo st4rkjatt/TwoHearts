@@ -272,7 +272,9 @@ export class TalkService implements OnModuleInit {
         feeling: {
           feeling: current.feeling,
           since: current.since,
-          expiresAt: new Date(now.getTime() + (input.keep ? KEPT_LIFETIME_MS : FEELING_LIFETIME_MS)),
+          expiresAt: new Date(
+            now.getTime() + (input.keep ? KEPT_LIFETIME_MS : FEELING_LIFETIME_MS),
+          ),
           ...(input.keep ? { kept: true } : {}),
         },
       });
@@ -289,7 +291,10 @@ export class TalkService implements OnModuleInit {
   }
 
   /** A move in a play fight: only while the two are together on this visit. Nothing is kept. */
-  async fight(userId: string, input: FightInput): Promise<{ members: string[]; move: PublicFightMove } | undefined> {
+  async fight(
+    userId: string,
+    input: FightInput,
+  ): Promise<{ members: string[]; move: PublicFightMove } | undefined> {
     const couple = await this.connectedCouple(userId);
     if (couple?.id !== input.coupleId) return undefined;
     const session = await this.sessions.ensure(couple.id);
@@ -299,7 +304,17 @@ export class TalkService implements OnModuleInit {
     const { clientActionId: id, fightId, coupleId, visitId, kind, move, amount } = input;
     return {
       members: [userId, couple.partner.id],
-      move: { id, fightId, coupleId, visitId, kind, move, amount, from: userId, at: at.toISOString() },
+      move: {
+        id,
+        fightId,
+        coupleId,
+        visitId,
+        kind,
+        move,
+        amount,
+        from: userId,
+        at: at.toISOString(),
+      },
     };
   }
 
@@ -341,15 +356,10 @@ export class TalkService implements OnModuleInit {
       what: GIFTS[flower.item ?? 'rose'],
     });
     if (!told.created) return undefined;
-    const { avatarLook } = await this.usersService.findById(userId);
     void this.notifications
       .sendMoodCard(recipientId, {
         eventId: flowerId,
-        senderName: told.actorName,
-        avatarLook,
-        mood: 'romantic',
-        pose: 'HappyMakeUp',
-        message: told.body,
+        coupleId,
         actionType: 'rose',
       })
       .catch(() => undefined);
@@ -380,15 +390,10 @@ export class TalkService implements OnModuleInit {
       visitId,
     });
     if (!told.created) return undefined;
-    const { avatarLook } = await this.usersService.findById(userId);
     void this.notifications
       .sendMoodCard(recipientId, {
         eventId: visitId,
-        senderName: told.actorName,
-        avatarLook,
-        mood: 'romantic',
-        pose: 'HappyMakeUp',
-        message: told.body,
+        coupleId,
         actionType: 'knock',
       })
       .catch(() => undefined);

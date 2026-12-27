@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Model } from 'mongoose';
 
 import { NotificationDevice, NotificationDeviceDocument } from './notification-device.schema';
+import type { AlertChoices } from './push-alerts';
 
 export const NOTIFICATION_DEVICE_REPOSITORY = Symbol('NOTIFICATION_DEVICE_REPOSITORY');
 
@@ -17,6 +18,7 @@ export type StoredNotificationDevice = {
   notificationOptIn: boolean;
   wallpaperOptIn?: boolean;
   notificationsEnabled: boolean;
+  choices?: AlertChoices;
   overlayActionSecretHash?: string;
 };
 
@@ -36,8 +38,13 @@ export interface NotificationDeviceRepository {
   findByInstallationId(installationId: string): Promise<StoredNotificationDevice | undefined>;
   listForUser(userId: string): Promise<StoredNotificationDevice[]>;
   removeInstallation(userId: string, installationId: string): Promise<void>;
-  removeInstallationWithToken(installationId: string, token: string): Promise<void>;
+  removeInstallationWithToken(
+    installationId: string,
+    token: string,
+    userId?: string,
+  ): Promise<void>;
   removeInstallationById(installationId: string): Promise<void>;
+  removeForUser(userId: string): Promise<void>;
 }
 
 function toStored(
@@ -54,6 +61,7 @@ function toStored(
     notificationOptIn: raw.notificationOptIn === true,
     wallpaperOptIn: raw.wallpaperOptIn === true,
     notificationsEnabled: raw.notificationsEnabled === true,
+    ...(raw.choices ? { choices: raw.choices as AlertChoices } : {}),
     ...(typeof raw.overlayActionSecretHash === 'string' && raw.overlayActionSecretHash
       ? { overlayActionSecretHash: raw.overlayActionSecretHash }
       : {}),
@@ -102,11 +110,16 @@ export class InMemoryNotificationDeviceRepository implements NotificationDeviceR
     }
   }
 
-  async removeInstallationWithToken(installationId: string, token: string) {
+  async removeInstallationWithToken(installationId: string, token: string, userId?: string) {
     const tokenHash = hashFcmToken(token);
     for (const [id, item] of this.devices) {
-      if (item.installationId === installationId && item.tokenHash === tokenHash)
+      if (
+        item.installationId === installationId &&
+        item.tokenHash === tokenHash &&
+        (!userId || item.userId === userId)
+      ) {
         this.devices.delete(id);
+      }
     }
   }
 
@@ -114,6 +127,10 @@ export class InMemoryNotificationDeviceRepository implements NotificationDeviceR
     for (const [id, item] of this.devices) {
       if (item.installationId === installationId) this.devices.delete(id);
     }
+  }
+
+  async removeForUser(userId: string) {
+    for (const [id, item] of this.devices) if (item.userId === userId) this.devices.delete(id);
   }
 }
 
@@ -127,9 +144,13 @@ export class MongoNotificationDeviceRepository implements NotificationDeviceRepo
   async register(input: RegisterNotificationDevice) {
     const tokenHash = hashFcmToken(input.token);
     const { overlayActionSecret, ...rest } = input;
+    // Both are unique. After a reinstall the same token can sit under the old installation.
+    await this.model
+      .deleteMany({ tokenHash, installationId: { $ne: input.installationId } })
+      .exec();
     const value = await this.model
       .findOneAndUpdate(
-        { $or: [{ installationId: input.installationId }, { tokenHash }] },
+        { installationId: input.installationId },
         {
           $set: {
             ...rest,
@@ -158,7 +179,10 @@ export class MongoNotificationDeviceRepository implements NotificationDeviceRepo
 
   async listForUser(userId: string) {
     const values = await this.model
-      .find({ userId, $or: [{ overlayOptIn: true }, { notificationOptIn: true }, { wallpaperOptIn: true }] })
+      .find({
+        userId,
+        $or: [{ overlayOptIn: true }, { notificationOptIn: true }, { wallpaperOptIn: true }],
+      })
       .select('+token +tokenHash')
       .lean()
       .exec();
@@ -169,11 +193,21 @@ export class MongoNotificationDeviceRepository implements NotificationDeviceRepo
     await this.model.deleteOne({ userId, installationId }).exec();
   }
 
-  async removeInstallationWithToken(installationId: string, token: string) {
-    await this.model.deleteOne({ installationId, tokenHash: hashFcmToken(token) }).exec();
+  async removeInstallationWithToken(installationId: string, token: string, userId?: string) {
+    await this.model
+      .deleteOne({
+        installationId,
+        tokenHash: hashFcmToken(token),
+        ...(userId ? { userId } : {}),
+      })
+      .exec();
   }
 
   async removeInstallationById(installationId: string) {
     await this.model.deleteOne({ installationId }).exec();
+  }
+
+  async removeForUser(userId: string) {
+    await this.model.deleteMany({ userId }).exec();
   }
 }

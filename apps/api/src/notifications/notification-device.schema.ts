@@ -1,5 +1,7 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { HydratedDocument } from 'mongoose';
+import { HydratedDocument, SchemaTypes } from 'mongoose';
+
+import type { AlertChoices } from './push-alerts';
 
 export type NotificationDeviceDocument = HydratedDocument<NotificationDevice>;
 
@@ -13,6 +15,8 @@ export class NotificationDevice {
   @Prop({ required: true, default: false }) notificationOptIn!: boolean;
   @Prop({ default: false }) wallpaperOptIn?: boolean;
   @Prop({ required: true, default: false }) notificationsEnabled!: boolean;
+  /** Which kinds may ring here, and the quiet hours. Missing for an older app. */
+  @Prop({ type: SchemaTypes.Mixed }) choices?: AlertChoices;
   @Prop({ type: String, select: false }) overlayActionSecretHash?: string;
 }
 

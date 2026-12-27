@@ -31,6 +31,11 @@ const PUBLIC_ROUTES = new Set([
   'get /delete-account',
   // An invite link leads here; the page only opens the app.
   'get /join',
+  // The rules, and where the letter for a forgotten password leads.
+  'get /terms',
+  'get /reset-password',
+  // An app that fell over has no login to show. It keeps nothing unless it is switched on.
+  'post /diagnostics/crashes',
   // Signed by a per-device secret instead of a login; see NotificationsController.
   'post /notifications/devices/overlay-hug',
 ]);

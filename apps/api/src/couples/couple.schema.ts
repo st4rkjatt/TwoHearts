@@ -39,8 +39,19 @@ export class Couple {
   @Prop({ type: String, select: false })
   inviteTokenHash?: string;
 
+  /**
+   * When the whole invite ends and its record goes (the TTL index below): the latest of the code,
+   * the link and a request that was made in time. What each of those is worth alone is beside it.
+   */
   @Prop({ type: Date, select: false })
   pairingCodeExpiresAt?: Date;
+
+  /** The code that is typed by hand. Missing on invites from before links lived longer. */
+  @Prop({ type: Date, select: false })
+  codeExpiresAt?: Date;
+
+  @Prop({ type: Date, select: false })
+  linkExpiresAt?: Date;
 
   @Prop({ type: Date, select: false })
   pairingCodeConsumedAt?: Date;

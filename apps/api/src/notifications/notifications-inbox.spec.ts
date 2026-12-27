@@ -67,6 +67,6 @@ describe('the notification inbox', () => {
     const deletes = Object.getOwnPropertyNames(proto)
       .filter((name) => Reflect.getMetadata(METHOD_METADATA, proto[name]!) === RequestMethod.DELETE)
       .map((name) => Reflect.getMetadata(PATH_METADATA, proto[name]!) as string);
-    expect(deletes).toEqual(['read', 'devices', ':id']);
+    expect(deletes).toEqual(['read', 'chat', 'devices', ':id']);
   });
 });

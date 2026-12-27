@@ -13,7 +13,9 @@ import { createHmac, randomInt, randomUUID } from 'node:crypto';
 import { AuthRateLimiter } from '../auth/auth-rate-limiter';
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { MessagesGateway } from '../messages/messages.gateway';
+import { PairMetrics } from '../metrics/pair-metrics';
 import { NotificationsService } from '../notifications/notifications.service';
+import { BLOCKS_REPOSITORY, type BlocksRepository } from '../safety/blocks.repository';
 import { type LivingRoomId } from '../users/rooms';
 import { UsersService } from '../users/users.service';
 import { type AvatarLook } from '../users/wardrobe';
@@ -36,8 +38,14 @@ import {
   normalizeInviteCode,
 } from './invite-code';
 
+/** Four clocks that have nothing to do with each other. */
+/** The code can be guessed and is read out while both are at their phones. */
 const PAIRING_CODE_TTL_MS = 15 * 60 * 1000;
-const JOIN_REQUEST_TTL_MS = 5 * 60 * 1000;
+/** The link cannot be guessed, and may wait until the partner is awake. */
+const INVITE_LINK_TTL_MS = 24 * 60 * 60 * 1000;
+/** From the request on, whatever is left of the code or link. */
+const JOIN_REQUEST_TTL_MS = 2 * 60 * 60 * 1000;
+const PAIRING_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 const PAIRING_ATTEMPTS = 10;
 const INVITE_IP_ATTEMPTS = 30;
 const INVITE_CREATE_LIMIT = 5;
@@ -51,7 +59,10 @@ export interface PublicCouple {
   connectedAt?: string;
   partner?: CouplePartnerSummary;
   inviteKind?: CoupleInviteKind;
+  /** What runs out next. An older app shows only this one. */
   expiresAt?: string;
+  codeExpiresAt?: string;
+  linkExpiresAt?: string;
   failedAttemptsRemaining?: number;
   pendingRequest?: PendingInviteRequestSummary;
 }
@@ -150,6 +161,8 @@ export class CouplesService {
     @Inject(forwardRef(() => MessagesGateway))
     private readonly gateway?: MessagesGateway,
     @Optional() private readonly limiter: AuthRateLimiter = new AuthRateLimiter(),
+    @Optional() @Inject(BLOCKS_REPOSITORY) private readonly blocks?: BlocksRepository,
+    @Optional() private readonly metrics?: PairMetrics,
   ) {}
 
   async generatePairingCode(currentUser: AuthenticatedRequestUser) {
@@ -204,7 +217,27 @@ export class CouplesService {
       active?.joinRequest && active.joinRequest.expiresAt.getTime() > Date.now()
         ? active.joinRequest.userId
         : undefined;
-    const expiresAt = new Date(Date.now() + PAIRING_CODE_TTL_MS);
+    const now = Date.now();
+    const codeExpiresAt = new Date(now + PAIRING_CODE_TTL_MS);
+    const linkExpiresAt = new Date(now + INVITE_LINK_TTL_MS);
+    const created = (couple: StoredCouple, inviteCode: string, inviteToken: string) => {
+      if (previousRequesterId) this.tellRequester(previousRequesterId, couple, 'cancelled');
+      this.metrics?.invited(couple.id, couple.createdByUserId);
+      return {
+        inviteId: couple.id,
+        inviteCode,
+        displayCode: formatInviteCode(inviteCode),
+        inviteToken,
+        inviteUrl: buildInviteUrl(inviteToken),
+        // Beside the code, and the only one an older app counts down.
+        expiresAt: codeExpiresAt.toISOString(),
+        codeExpiresAt: codeExpiresAt.toISOString(),
+        linkExpiresAt: linkExpiresAt.toISOString(),
+        ttlSeconds: Math.round(PAIRING_CODE_TTL_MS / 1000),
+        status: couple.status,
+        failedAttemptsRemaining: MAX_INVITE_FAILED_ATTEMPTS,
+      };
+    };
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const inviteCode = createInviteCode();
@@ -213,38 +246,32 @@ export class CouplesService {
       const tokenHash = hashInviteToken(inviteToken);
       try {
         const couple = active
-          ? await this.repository.rotatePairingCode(active.id, codeHash, expiresAt, new Date(), {
-              inviteKind: 'standard',
-              inviteTokenHash: tokenHash,
-            })
+          ? await this.repository.rotatePairingCode(
+              active.id,
+              codeHash,
+              linkExpiresAt,
+              new Date(),
+              {
+                inviteKind: 'standard',
+                inviteTokenHash: tokenHash,
+                codeExpiresAt,
+                linkExpiresAt,
+              },
+            )
           : await this.repository.createPending({
               ownerUserId: user.id,
               inviteKind: 'standard',
               pairingCodeHash: codeHash,
               inviteTokenHash: tokenHash,
-              pairingCodeExpiresAt: expiresAt,
+              pairingCodeExpiresAt: linkExpiresAt,
+              codeExpiresAt,
+              linkExpiresAt,
             });
         if (!couple) throw new ConflictException('Invite could not be created');
         if (user.coupleId !== couple.id) {
           await this.usersService.updateById(user.id, { coupleId: couple.id });
         }
-        if (previousRequesterId) {
-          this.gateway?.broadcastInviteUpdated?.([previousRequesterId], {
-            status: 'cancelled',
-            inviteId: couple.id,
-          });
-        }
-        return {
-          inviteId: couple.id,
-          inviteCode,
-          displayCode: formatInviteCode(inviteCode),
-          inviteToken,
-          inviteUrl: buildInviteUrl(inviteToken),
-          expiresAt: couple.pairingCodeExpiresAt.toISOString(),
-          ttlSeconds: Math.round(PAIRING_CODE_TTL_MS / 1000),
-          status: couple.status,
-          failedAttemptsRemaining: MAX_INVITE_FAILED_ATTEMPTS,
-        };
+        return created(couple, inviteCode, inviteToken);
       } catch (error) {
         if (isDuplicateKeyError(error)) {
           // Concurrent createPending for the same owner: re-read active and rotate.
@@ -256,31 +283,20 @@ export class CouplesService {
             const rotated = await this.repository.rotatePairingCode(
               latest.id,
               codeHash,
-              expiresAt,
+              linkExpiresAt,
               new Date(),
-              { inviteKind: 'standard', inviteTokenHash: tokenHash },
+              {
+                inviteKind: 'standard',
+                inviteTokenHash: tokenHash,
+                codeExpiresAt,
+                linkExpiresAt,
+              },
             );
             if (rotated) {
               if (user.coupleId !== rotated.id) {
                 await this.usersService.updateById(user.id, { coupleId: rotated.id });
               }
-              if (previousRequesterId) {
-                this.gateway?.broadcastInviteUpdated?.([previousRequesterId], {
-                  status: 'cancelled',
-                  inviteId: rotated.id,
-                });
-              }
-              return {
-                inviteId: rotated.id,
-                inviteCode,
-                displayCode: formatInviteCode(inviteCode),
-                inviteToken,
-                inviteUrl: buildInviteUrl(inviteToken),
-                expiresAt: rotated.pairingCodeExpiresAt.toISOString(),
-                ttlSeconds: Math.round(PAIRING_CODE_TTL_MS / 1000),
-                status: rotated.status,
-                failedAttemptsRemaining: MAX_INVITE_FAILED_ATTEMPTS,
-              };
+              return created(rotated, inviteCode, inviteToken);
             }
           }
           continue;
@@ -298,7 +314,7 @@ export class CouplesService {
       throw new ConflictException('This account is already paired');
     }
 
-    this.limiter.check(`pair:${joiner.id}`, PAIRING_ATTEMPTS, PAIRING_CODE_TTL_MS);
+    this.limiter.check(`pair:${joiner.id}`, PAIRING_ATTEMPTS, PAIRING_ATTEMPT_WINDOW_MS);
     const codeHash = hashPairingCode(pairingCode);
     const candidate = await this.repository.findByPairingCodeHash(codeHash);
     if (!candidate) throw new BadRequestException('Invalid pairing code');
@@ -311,6 +327,9 @@ export class CouplesService {
     if (candidate.createdByUserId === joiner.id) {
       throw new BadRequestException('You cannot pair an account with itself');
     }
+    if (await this.areBlocked(candidate.createdByUserId, joiner.id)) {
+      throw new BadRequestException('Invalid pairing code');
+    }
 
     const owner = await this.usersService.findById(candidate.createdByUserId);
     const ownerCouple = await this.repository.findActiveByUserId(owner.id);
@@ -322,6 +341,7 @@ export class CouplesService {
       const latestJoinerCouple = await this.repository.findById(joinerCouple.id);
       if (latestJoinerCouple?.status === 'pending') {
         await this.repository.markUnpaired(joinerCouple.id, new Date());
+        await this.settleReplaced(joinerCouple);
       }
     }
 
@@ -335,7 +355,74 @@ export class CouplesService {
       coupleId: connected.id,
       ...(connected.connectedAt ? { connectedAt: connected.connectedAt.toISOString() } : {}),
     });
+    this.metrics?.connected(connected.id, owner.id);
+    await this.settleInvite(owner.id, connected.id);
+    await this.dropOutgoingRequest(owner.id);
+    await this.dropOutgoingRequest(joiner.id);
     return this.toPublicCouple(connected, joiner.id);
+  }
+
+  private async areBlocked(oneId: string, otherId: string): Promise<boolean> {
+    return (await this.blocks?.between(oneId, otherId)) ?? false;
+  }
+
+  /** The request is over: its line in the inbox and its alert go quiet on the owner's phones. */
+  private async settleInvite(ownerUserId: string, coupleId: string): Promise<void> {
+    if (!this.notifications) return;
+    try {
+      const { unreadCount } = await this.notifications.settleInvite(ownerUserId, coupleId);
+      this.gateway?.broadcastNotificationRead?.(ownerUserId, { entityId: coupleId, unreadCount });
+    } catch {
+      // Only what is shown about it. The request itself is settled in the couple's record.
+    }
+  }
+
+  private tellRequester(
+    requesterUserId: string,
+    couple: StoredCouple,
+    status: 'cancelled' | 'declined',
+  ): void {
+    this.gateway?.broadcastInviteUpdated?.([requesterUserId], { status, inviteId: couple.id });
+    void this.settleInvite(couple.createdByUserId, couple.id);
+  }
+
+  /** Somebody's own invite ended because they connected through another one. */
+  private async settleReplaced(couple: StoredCouple): Promise<void> {
+    if (couple.joinRequest) this.tellRequester(couple.joinRequest.userId, couple, 'cancelled');
+  }
+
+  /** Takes back what this person asked of others, except the invite they are asking now. */
+  private async dropOutgoingRequest(userId: string, exceptInviteId?: string): Promise<void> {
+    const pending = await this.repository.findPendingByJoinRequestUserId(userId);
+    if (!pending || pending.id === exceptInviteId) return;
+    await this.repository.clearJoinRequest(pending.id, userId, {}, new Date());
+    this.gateway?.broadcastInviteUpdated?.([pending.createdByUserId], {
+      status: 'withdrawn',
+      inviteId: pending.id,
+    });
+    await this.settleInvite(pending.createdByUserId, pending.id);
+  }
+
+  /** They were or are a couple, or one asked the other: nobody else can be blocked or reported. */
+  async haveMet(userId: string, otherId: string): Promise<{ coupleId?: string } | undefined> {
+    const couple = await this.repository.findMeeting(userId, otherId);
+    return couple && { ...(couple.userIds.includes(otherId) ? { coupleId: couple.id } : {}) };
+  }
+
+  async sharesLastSeen(userId: string): Promise<boolean> {
+    return (await this.usersService.findById(userId)).shareLastSeen !== false;
+  }
+
+  /** What a block ends between two people, whichever of them had asked the other. */
+  async endInvitesBetween(blockerId: string, otherId: string): Promise<void> {
+    const own = await this.repository.findActiveByUserId(blockerId);
+    if (own?.status === 'pending' && own.joinRequest?.userId === otherId) {
+      await this.declineInvite({ id: blockerId, email: '' }, otherId, true);
+    }
+    const asked = await this.repository.findPendingByJoinRequestUserId(blockerId);
+    if (asked?.createdByUserId === otherId) await this.dropOutgoingRequest(blockerId);
+    const askedByThem = await this.repository.findPendingByJoinRequestUserId(otherId);
+    if (askedByThem?.createdByUserId === blockerId) await this.dropOutgoingRequest(otherId);
   }
 
   private async resolvePendingInvite(
@@ -348,9 +435,9 @@ export class CouplesService {
       throw new ConflictException('This account is already paired');
     }
 
-    this.limiter.check(`pair:${joinerId}`, PAIRING_ATTEMPTS, PAIRING_CODE_TTL_MS);
+    this.limiter.check(`pair:${joinerId}`, PAIRING_ATTEMPTS, PAIRING_ATTEMPT_WINDOW_MS);
     if (clientIp) {
-      this.limiter.check(`pair-ip:${clientIp}`, INVITE_IP_ATTEMPTS, PAIRING_CODE_TTL_MS);
+      this.limiter.check(`pair-ip:${clientIp}`, INVITE_IP_ATTEMPTS, PAIRING_ATTEMPT_WINDOW_MS);
     }
 
     const hasToken = typeof input.token === 'string' && input.token.trim().length > 0;
@@ -378,13 +465,20 @@ export class CouplesService {
     if (!candidate || candidate.status !== 'pending' || candidate.pairingCodeConsumedAt) {
       throw new BadRequestException(UNIFORM_INVITE_ERROR);
     }
-    if (candidate.pairingCodeExpiresAt.getTime() <= Date.now()) {
+    const until =
+      (hasToken ? candidate.linkExpiresAt : candidate.codeExpiresAt) ??
+      candidate.pairingCodeExpiresAt;
+    if (until.getTime() <= Date.now()) {
       throw new BadRequestException(UNIFORM_INVITE_ERROR);
     }
     if (candidate.createdByUserId === joinerId) {
       throw new BadRequestException('You cannot connect with your own invite.');
     }
-    if (candidate.declinedUserIds.includes(joinerId)) {
+    // The same words as for a wrong code: nobody learns that they were blocked.
+    if (
+      candidate.declinedUserIds.includes(joinerId) ||
+      (await this.areBlocked(candidate.createdByUserId, joinerId))
+    ) {
       throw new BadRequestException(UNIFORM_INVITE_ERROR);
     }
 
@@ -421,7 +515,10 @@ export class CouplesService {
       matchCode,
       matchEmoji,
       source,
-      expiresAt: candidate.pairingCodeExpiresAt.toISOString(),
+      expiresAt: (
+        (source === 'code' ? candidate.codeExpiresAt : candidate.linkExpiresAt) ??
+        candidate.pairingCodeExpiresAt
+      ).toISOString(),
       alreadyRequested,
       attemptsRemaining: this.limiter.remaining(`pair:${currentUser.id}`, PAIRING_ATTEMPTS),
     };
@@ -441,9 +538,27 @@ export class CouplesService {
       candidate.id,
       joiner.id,
     );
-    const requestExpiresAt = new Date(
-      Math.min(candidate.pairingCodeExpiresAt.getTime(), now.getTime() + JOIN_REQUEST_TTL_MS),
-    );
+    const waiting = candidate.joinRequest;
+    if (waiting?.userId === joiner.id && waiting.expiresAt.getTime() > now.getTime()) {
+      // Tapped again, or an answer that got lost: the first request stands, with its own time.
+      return {
+        inviteId: candidate.id,
+        status: 'awaiting_approval' as const,
+        owner: {
+          displayName: owner.displayName,
+          city: owner.city,
+          avatarInitial: avatarInitialOf(owner.displayName),
+        },
+        matchCode: waiting.matchCode,
+        matchEmoji: waiting.matchEmoji,
+        source: waiting.source,
+        requestedAt: waiting.requestedAt.toISOString(),
+        expiresAt: waiting.expiresAt.toISOString(),
+      };
+    }
+    const requestExpiresAt = new Date(now.getTime() + JOIN_REQUEST_TTL_MS);
+    // One request at a time: asking someone else takes the earlier one back.
+    await this.dropOutgoingRequest(joiner.id, candidate.id);
     const updated = await this.repository.setJoinRequest(
       candidate.id,
       {
@@ -483,12 +598,17 @@ export class CouplesService {
           coupleId: updated.id,
           matchCode,
           matchEmoji,
+          requestedAt: now,
+          expiresAt: requestExpiresAt,
         });
         if (created.created) {
           this.gateway?.broadcastNotification(owner.id, {
             notification: created.notification,
             unreadCount: created.unreadCount,
           });
+          void this.notifications
+            .alertInviteRequest(owner.id, updated.id, now, requestExpiresAt)
+            .catch(() => undefined);
         }
       } catch {
         // Keep live socket request delivery working even if inbox persistence fails.
@@ -527,6 +647,10 @@ export class CouplesService {
       throw new BadRequestException('This partner request has expired');
     }
 
+    if (await this.areBlocked(owner.id, requesterUserId)) {
+      throw new BadRequestException('This partner request is no longer active');
+    }
+
     const joiner = await this.usersService.findById(requesterUserId);
     const joinerCouple = await this.repository.findActiveByUserId(joiner.id);
     if (joinerCouple?.status === 'connected') {
@@ -534,6 +658,7 @@ export class CouplesService {
     }
     if (joinerCouple && joinerCouple.id !== active.id && joinerCouple.status === 'pending') {
       await this.repository.markUnpaired(joinerCouple.id, new Date());
+      await this.settleReplaced(joinerCouple);
     }
 
     const connected = await this.repository.approveJoinRequest(
@@ -552,6 +677,10 @@ export class CouplesService {
       coupleId: connected.id,
       ...(connected.connectedAt ? { connectedAt: connected.connectedAt.toISOString() } : {}),
     });
+    this.metrics?.connected(connected.id, owner.id);
+    await this.settleInvite(owner.id, connected.id);
+    // The owner may have asked somebody else at the same time.
+    await this.dropOutgoingRequest(owner.id);
 
     if (this.notifications) {
       try {
@@ -565,6 +694,7 @@ export class CouplesService {
             notification: created.notification,
             unreadCount: created.unreadCount,
           });
+          void this.notifications.alertConnected(joiner.id, connected.id).catch(() => undefined);
         }
       } catch {
         // Pairing stays successful even if notification creation fails.
@@ -613,6 +743,7 @@ export class CouplesService {
       status: 'declined',
       inviteId: active.id,
     });
+    await this.settleInvite(currentUser.id, active.id);
     return { status: 'declined', inviteBurned: shouldBurn };
   }
 
@@ -626,6 +757,7 @@ export class CouplesService {
       status: 'withdrawn',
       inviteId: pending.id,
     });
+    await this.settleInvite(pending.createdByUserId, pending.id);
     return { status: 'withdrawn' };
   }
 
@@ -644,6 +776,7 @@ export class CouplesService {
       requesterId ? [currentUser.id, requesterId] : [currentUser.id],
       { status: 'cancelled', inviteId: active.id },
     );
+    await this.settleInvite(currentUser.id, active.id);
     return { status: 'cancelled' };
   }
 
@@ -698,6 +831,9 @@ export class CouplesService {
     // Straight after the record changes, and before anything that could fail: from here on no
     // phone may hear the other one.
     this.gateway?.closeCouple(couple.id, memberIds);
+    for (const id of memberIds) {
+      void this.notifications?.withdrawPush(id, { coupleId: couple.id }).catch(() => undefined);
+    }
     await Promise.allSettled(this.unpairedListeners.map(async (listener) => listener(couple.id)));
     await Promise.all(
       memberIds.map((id) => this.usersService.updateById(id, { coupleId: undefined })),
@@ -741,17 +877,13 @@ export class CouplesService {
             unreadCount: created.unreadCount,
           });
         }
-        const pose =
-          kind === 'flower' ? 'HappyMakeUp' : kind === 'makeup' ? 'HappyMakeUp' : 'MissingPouting';
-        await this.notifications.sendMoodCard(couple.partner.id, {
-          eventId: created.eventId,
-          senderName: created.actorName,
-          avatarLook: sender.avatarLook,
-          mood: kind === 'hug' ? 'loved' : kind === 'flower' ? 'romantic' : 'calm',
-          pose,
-          message: created.body,
-          actionType: kind,
-        });
+        void this.notifications
+          .sendMoodCard(couple.partner.id, {
+            eventId: created.eventId,
+            coupleId: couple.id,
+            actionType: kind,
+          })
+          .catch(() => undefined);
       } catch {
         // Keep interaction responsive even if push delivery fails.
       }
@@ -810,7 +942,14 @@ export class CouplesService {
       ...(couple.status === 'pending'
         ? {
             inviteKind: couple.inviteKind,
-            expiresAt: couple.pairingCodeExpiresAt.toISOString(),
+            expiresAt: (
+              (pendingRequest && couple.joinRequest?.expiresAt) ??
+              (couple.codeExpiresAt && couple.codeExpiresAt.getTime() > Date.now()
+                ? couple.codeExpiresAt
+                : couple.pairingCodeExpiresAt)
+            ).toISOString(),
+            ...(couple.codeExpiresAt ? { codeExpiresAt: couple.codeExpiresAt.toISOString() } : {}),
+            ...(couple.linkExpiresAt ? { linkExpiresAt: couple.linkExpiresAt.toISOString() } : {}),
             failedAttemptsRemaining: Math.max(
               0,
               MAX_INVITE_FAILED_ATTEMPTS - couple.inviteFailedAttempts,

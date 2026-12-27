@@ -11,11 +11,14 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
   MinLength,
 } from 'class-validator';
+
+const TERMS_VERSION = /^\d{4}-\d{2}-\d{2}$/;
 
 const trim = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() : value;
@@ -50,6 +53,11 @@ export class UpdateProfileDto extends WardrobeDto {
   @ValidateIf((_object, value) => value !== undefined)
   @IsBoolean()
   shareLastSeen?: boolean;
+
+  /** The date on the terms they agreed to. */
+  @ValidateIf((_object, value) => value !== undefined)
+  @Matches(TERMS_VERSION)
+  acceptedTerms?: string;
 
   @IsOptional()
   @IsString()
@@ -123,6 +131,11 @@ export class SignupDto extends WardrobeDto {
   @MaxLength(80)
   @Transform(trim)
   city?: string;
+
+  /** Missing from an older app. */
+  @ValidateIf((_object, value) => value !== undefined)
+  @Matches(TERMS_VERSION)
+  acceptedTerms?: string;
 }
 
 export class LoginDto {
@@ -151,6 +164,7 @@ export class ForgotPasswordDto {
 export class ResetPasswordDto {
   @IsString()
   @MinLength(20)
+  @MaxLength(256)
   token!: string;
 
   @IsString()

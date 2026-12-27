@@ -23,7 +23,13 @@ export function isAllowedSocketOrigin(
 }
 
 /** Every gateway shares one server, set up by whichever loads first, so they must all agree. */
-export const socketOptions = { cors: socketCors as never };
+export const socketOptions = {
+  cors: socketCors as never,
+  // A phone that loses its network says no goodbye. It counts as gone when it misses one question:
+  // after 13 seconds at most, and with ENDED_GRACE_MS the partner hears of it within 15.
+  pingInterval: 7000,
+  pingTimeout: 6000,
+};
 
 /** Per-request CORS options, because the rule needs the Host header. */
 export function socketCors(request: IncomingMessage, done: OriginCheck): void {

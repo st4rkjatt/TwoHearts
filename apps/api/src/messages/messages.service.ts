@@ -195,6 +195,15 @@ export class MessagesService {
     return { coupleId, userId: user.id, upTo: until.toISOString(), isNew };
   }
 
+  /** Which of these messages were on their screen by then. A later one stays unread. */
+  async readOf(
+    messageIds: string[],
+    { coupleId, upTo }: { coupleId: string; upTo: string },
+  ): Promise<string[]> {
+    if (messageIds.length === 0) return [];
+    return this.repository.writtenBy(coupleId, messageIds, new Date(upTo));
+  }
+
   /** An emoji in the chat was tapped: it plays on both phones. */
   async burst(user: AuthenticatedRequestUser, messageId: string) {
     const { message } = await this.find(user, messageId);

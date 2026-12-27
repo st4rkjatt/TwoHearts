@@ -16,6 +16,7 @@ import {
   APP_NOTIFICATIONS_REPOSITORY,
   AppNotificationsRepository,
   InMemoryAppNotificationsRepository,
+  type StoredAppNotification,
 } from './app-notification.repository';
 import type { AppNotificationFilter } from './app-notification.schema';
 import {
@@ -24,6 +25,22 @@ import {
   NotificationDeviceRepository,
 } from './notification-device.repository';
 import { RegisterNotificationDeviceDto } from './notifications.dto';
+import {
+  ALERT_WORDS,
+  type AlertKind,
+  type AlertType,
+  CARD_MOOD,
+  CARD_SENDER,
+  cardKind,
+  cardWords,
+  chatTag,
+  connectedTag,
+  DRAWING_TITLE,
+  inviteTag,
+  isTimeZone,
+  mayRing,
+  reactionAlertId,
+} from './push-alerts';
 
 type ServiceAccount = {
   type?: string;
@@ -31,6 +48,19 @@ type ServiceAccount = {
   private_key?: string;
   token_uri?: string;
   project_id?: string;
+};
+
+/** Google normally answers in well under a second. Nobody's request should wait longer than this. */
+const FCM_TIMEOUT_MS = 8000;
+const HOUR_SECONDS = 60 * 60;
+
+type PushOptions = {
+  kind?: AlertKind;
+  ttlSeconds?: number;
+  /** Nothing to ring for: may wait until the phone wakes by itself. */
+  background?: boolean;
+  /** Sent in place of the usual data to a phone that shows the drawing as its wallpaper. */
+  wallpaper?: () => Record<string, string>;
 };
 
 function encode(value: unknown): string {
@@ -81,7 +111,7 @@ export class NotificationsService {
     filter: AppNotificationFilter = 'all',
     before?: string,
   ) {
-    const parsedBefore = before?.trim() ? new Date(before) : undefined;
+    const parsedBefore = typeof before === 'string' && before.trim() ? new Date(before) : undefined;
     const validBefore =
       parsedBefore && Number.isFinite(parsedBefore.getTime()) ? parsedBefore : undefined;
     return this.appNotifications.listForUser(
@@ -90,6 +120,98 @@ export class NotificationsService {
       filter,
       validBefore,
     );
+  }
+
+  /** Requests nobody answered in time have nothing left to do either. */
+  private async settleExpired(userId: string, rows: StoredAppNotification[]): Promise<boolean> {
+    const expired = rows.filter(
+      ({ targetParams }) =>
+        targetParams.kind === 'invite_request' &&
+        targetParams.expiresAt !== undefined &&
+        Date.parse(targetParams.expiresAt) <= Date.now(),
+    );
+    for (const { entityId } of expired) if (entityId) await this.settleInvite(userId, entityId);
+    return expired.length > 0;
+  }
+
+  /** As listInbox, with the chat as one row for what is unread and one for what was read. */
+  async listGroupedInbox(
+    userId: string,
+    limit = 30,
+    filter: AppNotificationFilter = 'all',
+    before?: string,
+  ) {
+    const size = Math.min(50, Math.max(1, limit));
+    const cursor = typeof before === 'string' && before.trim() ? new Date(before) : undefined;
+    const until = cursor && Number.isFinite(cursor.getTime()) ? cursor : undefined;
+    let others = await this.appNotifications.listOthers(userId, size + 1, filter, until);
+    if (await this.settleExpired(userId, others))
+      others = await this.appNotifications.listOthers(userId, size + 1, filter, until);
+    const [groups, unreadCount] = await Promise.all([
+      this.appNotifications.chatGroups(userId, filter),
+      this.appNotifications.countUnread(userId),
+    ]);
+    const chat = await Promise.all(
+      groups
+        .filter(({ newest }) => !until || newest.createdAt.getTime() < until.getTime())
+        .map(async ({ newest, count }) => ({
+          ...newest,
+          count,
+          ...(count > 1
+            ? {
+                title: `${await this.actorLabel(newest.actorUserId)} sent ${count} messages`,
+                body: 'Open Talk to read them',
+              }
+            : {}),
+        })),
+    );
+    const rows = [...others, ...chat].sort(
+      (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id),
+    );
+    const notifications = rows.slice(0, size);
+    const nextCursor =
+      rows.length > size ? notifications.at(-1)?.createdAt.toISOString() : undefined;
+    return { notifications, unreadCount, ...(nextCursor ? { nextCursor } : {}) };
+  }
+
+  async markChatGroupRead(userId: string, coupleId: string, upTo: string) {
+    const unreadCount = await this.appNotifications.markChatRead(
+      userId,
+      { coupleId, upTo: new Date(upTo), read: false },
+      new Date(),
+    );
+    // A message that came since has an alert of its own; that one stays.
+    if (!(await this.appNotifications.unreadEntities(userId, coupleId, ['chat'])).length)
+      void this.withdrawPush(userId, { tags: [chatTag(coupleId)] }).catch(() => undefined);
+    return { unreadCount };
+  }
+
+  async deleteChatGroup(userId: string, coupleId: string, upTo: string, read: boolean) {
+    const unreadCount = await this.appNotifications.deleteChat(userId, {
+      coupleId,
+      upTo: new Date(upTo),
+      read,
+    });
+    return { deleted: true, unreadCount };
+  }
+
+  /** The messages the inbox still counts as unread, for Talk to say which of them were read. */
+  async unreadMessageIds(userId: string, coupleId: string): Promise<string[]> {
+    return this.appNotifications.unreadEntities(userId, coupleId, ['chat', 'reaction']);
+  }
+
+  /** Read in Talk itself: gone from the badge and off every phone of theirs. */
+  async markMessagesRead(userId: string, messageIds: string[]): Promise<number> {
+    const unreadCount = await this.appNotifications.markReadByEntities(
+      userId,
+      ['chat', 'reaction'],
+      messageIds,
+      new Date(),
+    );
+    void this.withdrawPush(userId, {
+      ids: messageIds.flatMap((id) => [id, reactionAlertId(id)]),
+    }).catch(() => undefined);
+    return unreadCount;
   }
 
   async deleteNotification(userId: string, id: string) {
@@ -113,6 +235,11 @@ export class NotificationsService {
     if (!result.notification) {
       throw new ForbiddenException('Notification is not available');
     }
+    const { entityId, kind } = result.notification;
+    if (entityId)
+      void this.withdrawPush(userId, {
+        ids: [kind === 'reaction' ? reactionAlertId(entityId) : entityId],
+      }).catch(() => undefined);
     return { notification: result.notification, unreadCount: result.unreadCount };
   }
 
@@ -121,16 +248,28 @@ export class NotificationsService {
   }
 
   async markDrawingNotificationRead(userId: string, drawingId: string) {
+    void this.withdrawPush(userId, { ids: [drawingId] }).catch(() => undefined);
     return this.appNotifications.markReadByEntity(userId, 'drawing', drawingId, new Date());
   }
 
   async deleteDrawingNotifications(drawingId: string) {
-    return this.appNotifications.deleteByEntity('drawing', drawingId);
+    const updates = await this.appNotifications.deleteByEntity('drawing', drawingId);
+    for (const { userId } of updates)
+      void this.withdrawPush(userId, { ids: [drawingId] }).catch(() => undefined);
+    return updates;
   }
 
   /** A message, a love note and the reactions to it all quote its words. */
   async deleteMessageNotifications(messageIds: string[]) {
-    return this.appNotifications.deleteByEntities(['chat', 'love-note', 'reaction'], messageIds);
+    const updates = await this.appNotifications.deleteByEntities(
+      ['chat', 'love-note', 'reaction'],
+      messageIds,
+    );
+    for (const { userId } of updates)
+      void this.withdrawPush(userId, {
+        ids: messageIds.flatMap((id) => [id, reactionAlertId(id)]),
+      }).catch(() => undefined);
+    return updates;
   }
 
   async updateMessageNotification(messageId: string, content: string) {
@@ -247,6 +386,8 @@ export class NotificationsService {
     coupleId: string;
     matchCode: string;
     matchEmoji: string;
+    requestedAt?: Date;
+    expiresAt?: Date;
   }) {
     const actorName = await this.actorLabel(params.actorUserId);
     const body = `Confirm match code ${params.matchCode} ${params.matchEmoji} to approve.`;
@@ -258,9 +399,13 @@ export class NotificationsService {
       title: `${actorName} wants to connect`,
       body,
       targetRoute: '/pairing',
-      targetParams: { kind: 'invite_request' },
+      targetParams: {
+        kind: 'invite_request',
+        ...(params.expiresAt ? { expiresAt: params.expiresAt.toISOString() } : {}),
+      },
       entityId: params.coupleId,
-      dedupeKey: `invite-req:${params.coupleId}:${params.actorUserId}:${params.matchCode}`,
+      // Their match code never changes, so a second request after a withdrawn one needs its time.
+      dedupeKey: `invite-req:${params.coupleId}:${params.actorUserId}:${params.requestedAt?.getTime() ?? params.matchCode}`,
     });
     const unreadCount = await this.appNotifications.countUnread(params.recipientUserId);
     return { ...result, unreadCount, actorName, body };
@@ -312,7 +457,7 @@ export class NotificationsService {
     };
     const defaultBodies: Record<'flower' | 'hug' | 'makeup', string> = {
       flower: 'Open your Living Room to see it bloom.',
-      hug: 'Open TwoHearts to feel the warmth.',
+      hug: 'Open Feelmii to feel the warmth.',
       makeup: 'The storm cleared to a sunset.',
     };
     const body = formatSnippet(params.message ?? '', 90) || defaultBodies[params.interactionKind];
@@ -361,6 +506,7 @@ export class NotificationsService {
   }
 
   async markRoseNotificationRead(userId: string, flowerId: string) {
+    void this.withdrawPush(userId, { ids: [flowerId] }).catch(() => undefined);
     return this.appNotifications.markReadByEntity(userId, 'interaction', flowerId, new Date());
   }
 
@@ -391,6 +537,7 @@ export class NotificationsService {
   }
 
   async markKnockNotificationRead(userId: string, visitId: string) {
+    void this.withdrawPush(userId, { ids: [visitId] }).catch(() => undefined);
     return this.appNotifications.markReadByEntity(userId, 'interaction', visitId, new Date());
   }
 
@@ -410,73 +557,188 @@ export class NotificationsService {
       await this.devices.removeInstallation(userId, input.installationId);
       return { registered: false };
     }
+    const { mutedKinds, quietFrom, quietTo, timeZone, ...device } = input;
     await this.devices.register({
-      ...input,
+      ...device,
       userId,
       wallpaperOptIn: input.wallpaperOptIn === true,
+      // An older app says nothing about these; it then rings for everything, as it always did.
+      choices: {
+        ...(mutedKinds?.length ? { mutedKinds: [...new Set(mutedKinds)] } : {}),
+        ...(quietFrom !== undefined && quietTo !== undefined ? { quietFrom, quietTo } : {}),
+        ...(timeZone && isTimeZone(timeZone) ? { timeZone } : {}),
+      },
     });
     return { registered: true };
   }
 
-  async revokeDeviceInstallation(installationId: string, token: string) {
-    await this.devices.removeInstallationWithToken(installationId, token);
+  /** Signed out everywhere: none of their phones hears anything until it signs in again. */
+  async forgetDevices(userId: string): Promise<void> {
+    await this.withdrawPush(userId, { everything: true }).catch(() => undefined);
+    await this.devices.removeForUser(userId);
+  }
+
+  async revokeDeviceInstallation(installationId: string, token: string, userId?: string) {
+    await this.devices.removeInstallationWithToken(installationId, token, userId);
   }
 
   async sendDrawing(recipientUserId: string, drawing: StoredDrawing): Promise<boolean> {
     const data = {
       kind: 'drawing-saved',
       drawingId: drawing.id,
-      title: drawing.title.slice(0, 80),
-      preview: this.compactPreview(drawing.strokes),
-    };
-    return this.sendFcmDataPayload(recipientUserId, data, () => ({
-      kind: data.kind,
-      drawingId: drawing.id,
-      title: data.title,
+      title: DRAWING_TITLE,
       recipientId: recipientUserId,
       coupleId: drawing.coupleId,
-      createdAt: String(drawing.createdAt.getTime()),
-      ink: encodeWallpaperInk(drawing.strokes),
-    }));
+    };
+    return this.sendFcmDataPayload(
+      recipientUserId,
+      { ...data, preview: this.compactPreview(drawing.strokes) },
+      {
+        kind: 'drawings',
+        wallpaper: () => ({
+          ...data,
+          createdAt: String(drawing.createdAt.getTime()),
+          ink: encodeWallpaperInk(drawing.strokes),
+        }),
+      },
+    );
   }
 
+  /** A feeling, a gift or a knock. What it is about stays on the server: see push-alerts.ts. */
   async sendMoodCard(
     recipientUserId: string,
-    payload: {
-      eventId: string;
-      senderName: string;
-      avatarLook?: string;
-      mood: string;
-      pose: string;
-      message: string;
-      actionType?: string;
+    payload: { eventId: string; coupleId?: string; actionType?: string },
+  ): Promise<boolean> {
+    const actionType = (payload.actionType ?? 'mood').slice(0, 32);
+    return this.sendFcmDataPayload(
+      recipientUserId,
+      {
+        kind: 'mood-card',
+        recipientId: recipientUserId,
+        ...(payload.coupleId ? { coupleId: payload.coupleId } : {}),
+        eventId: payload.eventId.slice(0, 80),
+        senderName: CARD_SENDER,
+        mood: CARD_MOOD,
+        pose: 'HappyMakeUp',
+        message: cardWords(actionType),
+        actionType,
+      },
+      { kind: cardKind(actionType) },
+    );
+  }
+
+  /** Rings the phone for something the inbox already holds. */
+  async sendAlertPush(
+    recipientUserId: string,
+    type: AlertType,
+    alert: {
+      /** Names this very event: a phone that gets it twice rings once. */
+      alertId: string;
+      coupleId: string;
+      route: string;
+      tag: string;
+      /** After this there is nothing left to answer. */
+      expiresAt?: Date;
     },
   ): Promise<boolean> {
-    return this.sendFcmDataPayload(recipientUserId, {
-      kind: 'mood-card',
-      eventId: payload.eventId.slice(0, 80),
-      senderName: payload.senderName.slice(0, 80),
-      ...(payload.avatarLook ? { avatarLook: payload.avatarLook } : {}),
-      mood: payload.mood.slice(0, 32),
-      pose: payload.pose.slice(0, 48),
-      message: payload.message.slice(0, 140),
-      actionType: (payload.actionType ?? 'mood').slice(0, 32),
+    const { kind, channel, title, body, ttlSeconds } = ALERT_WORDS[type];
+    const left = alert.expiresAt
+      ? Math.floor((alert.expiresAt.getTime() - Date.now()) / 1000)
+      : ttlSeconds;
+    if (left <= 0) return false;
+    return this.sendFcmDataPayload(
+      recipientUserId,
+      {
+        kind: 'app-alert',
+        type,
+        recipientId: recipientUserId,
+        coupleId: alert.coupleId,
+        alertId: alert.alertId.slice(0, 80),
+        channel,
+        title,
+        body,
+        route: alert.route.slice(0, 160),
+        tag: alert.tag.slice(0, 80),
+        ...(alert.expiresAt ? { expiresAt: String(alert.expiresAt.getTime()) } : {}),
+      },
+      { kind, ttlSeconds: Math.min(left, ttlSeconds) },
+    );
+  }
+
+  /**
+   * Takes notifications off the phone again. `ids` only where that very event is still the one
+   * shown, so a newer message under the same tag stays; `tags` whatever is shown there; `coupleId`
+   * everything about that couple.
+   */
+  async withdrawPush(
+    recipientUserId: string,
+    what: { ids?: string[]; tags?: string[]; coupleId?: string; everything?: boolean },
+  ): Promise<boolean> {
+    const clean = (values: string[] = []) =>
+      [...new Set(values.map((value) => value.trim()).filter(Boolean))].slice(-40);
+    const ids = clean(what.ids);
+    const tags = clean(what.tags);
+    if (!ids.length && !tags.length && !what.coupleId && !what.everything) return false;
+    return this.sendFcmDataPayload(
+      recipientUserId,
+      {
+        kind: 'notification-cancel',
+        recipientId: recipientUserId,
+        ids: JSON.stringify(ids),
+        tags: JSON.stringify(tags),
+        ...(what.coupleId ? { coupleId: what.coupleId } : {}),
+        ...(what.everything ? { everything: '1' } : {}),
+      },
+      { background: true, ttlSeconds: 24 * HOUR_SECONDS },
+    );
+  }
+
+  /** A request to connect was answered, taken back or ran out: nothing is left to decide. */
+  async settleInvite(ownerUserId: string, coupleId: string): Promise<{ unreadCount: number }> {
+    const unreadCount = await this.appNotifications.settleInvite(ownerUserId, coupleId, new Date());
+    void this.withdrawPush(ownerUserId, { tags: [inviteTag(coupleId)] }).catch(() => undefined);
+    return { unreadCount };
+  }
+
+  async alertConnected(recipientUserId: string, coupleId: string): Promise<boolean> {
+    return this.sendAlertPush(recipientUserId, 'connected', {
+      alertId: `connected:${coupleId}`,
+      coupleId,
+      route: '/home',
+      tag: connectedTag(coupleId),
+    });
+  }
+
+  async alertInviteRequest(
+    ownerUserId: string,
+    coupleId: string,
+    requestedAt: Date,
+    expiresAt?: Date,
+  ): Promise<boolean> {
+    return this.sendAlertPush(ownerUserId, 'invite-request', {
+      alertId: `invite:${coupleId}:${requestedAt.getTime()}`,
+      coupleId,
+      route: '/pairing',
+      tag: inviteTag(coupleId),
+      expiresAt,
     });
   }
 
   private async sendFcmDataPayload(
     recipientUserId: string,
     data: Record<string, string>,
-    makeWallpaperData?: () => Record<string, string>,
+    { kind, ttlSeconds = HOUR_SECONDS, background, wallpaper }: PushOptions = {},
   ): Promise<boolean> {
-    const devices = await this.devices.listForUser(recipientUserId);
-    const optedIn = devices.filter(
-      (device) =>
-        device.overlayOptIn ||
-        device.notificationOptIn ||
-        (makeWallpaperData && device.wallpaperOptIn),
-    );
-    if (!optedIn.length) return false;
+    const now = new Date();
+    const targets = (await this.devices.listForUser(recipientUserId)).flatMap((device) => {
+      const asWallpaper = Boolean(wallpaper && device.wallpaperOptIn);
+      const rings =
+        (device.overlayOptIn || device.notificationOptIn) &&
+        (!kind || mayRing(device.choices ?? {}, kind, now));
+      // The wallpaper still changes at night; it only does not ring.
+      return rings || asWallpaper ? [{ device, asWallpaper, rings }] : [];
+    });
+    if (!targets.length) return false;
 
     const projectId = await this.projectId();
     const accessToken = await this.getAccessToken();
@@ -485,56 +747,60 @@ export class NotificationsService {
       return false;
     }
 
-    let accepted = false;
     let wallpaperData: Record<string, string> | undefined;
-    for (const device of optedIn) {
-      let response: Response;
-      try {
-        response = await fetch(
-          `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              message: {
-                token: device.token,
-                data:
-                  device.wallpaperOptIn && makeWallpaperData
-                    ? (wallpaperData ??= makeWallpaperData())
-                    : data,
-                android: {
-                  priority:
-                    device.notificationOptIn && device.notificationsEnabled ? 'HIGH' : 'NORMAL',
-                  ttl: '3600s',
-                },
+    const sent = await Promise.all(
+      targets.map(async ({ device, asWallpaper, rings }) => {
+        const body = asWallpaper && wallpaper ? (wallpaperData ??= wallpaper()) : data;
+        let response: Response;
+        try {
+          response = await fetch(
+            `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
               },
-            }),
-          },
-        );
-      } catch {
-        this.logger.warn('FCM transport failed; payload remains pending for in-app sync');
-        continue;
-      }
-      const result = (await response.json().catch(() => ({}))) as {
-        name?: string;
-        error?: { status?: string };
-      };
-      if (response.ok && typeof result.name === 'string') {
-        accepted = true;
-      } else {
+              signal: AbortSignal.timeout(FCM_TIMEOUT_MS),
+              body: JSON.stringify({
+                message: {
+                  token: device.token,
+                  data: rings ? body : { ...body, silent: '1' },
+                  android: {
+                    priority:
+                      rings &&
+                      !background &&
+                      device.notificationOptIn &&
+                      device.notificationsEnabled
+                        ? 'HIGH'
+                        : 'NORMAL',
+                    ttl: `${ttlSeconds}s`,
+                  },
+                },
+              }),
+            },
+          );
+        } catch {
+          this.logger.warn('FCM transport failed; payload remains pending for in-app sync');
+          return false;
+        }
+        const result = (await response.json().catch(() => ({}))) as {
+          name?: string;
+          error?: { status?: string; details?: Array<{ errorCode?: string }> };
+        };
+        if (response.ok && typeof result.name === 'string') return true;
+        // Only this answer means that the app is gone. A bad request is our fault, not the phone's.
         if (
           result.error?.status === 'UNREGISTERED' ||
-          result.error?.status === 'INVALID_ARGUMENT'
+          result.error?.details?.some((detail) => detail.errorCode === 'UNREGISTERED')
         ) {
           await this.devices.removeInstallationById(device.installationId);
         }
         this.logger.warn(`FCM rejected an event (${response.status})`);
-      }
-    }
-    return accepted;
+        return false;
+      }),
+    );
+    return sent.some(Boolean);
   }
 
   compactPreview(strokes: Array<Record<string, unknown>>): string {
@@ -640,6 +906,7 @@ export class NotificationsService {
       const response = await fetch(account.token_uri, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        signal: AbortSignal.timeout(FCM_TIMEOUT_MS),
         body: new URLSearchParams({
           grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
           assertion,

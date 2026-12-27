@@ -76,13 +76,20 @@ export class User {
   @Prop({ type: Date })
   switchedOffAt?: Date;
 
+  /** Which wording of the terms they agreed to, and when. Missing on accounts from before. */
+  @Prop({ type: String, maxlength: 20 })
+  termsVersion?: string;
+
+  @Prop({ type: Date })
+  termsAcceptedAt?: Date;
+
   @Prop({ type: String, select: false })
   refreshTokenHash?: string;
 
   @Prop({ type: Date, select: false })
   refreshTokenExpiresAt?: Date;
 
-  @Prop({ type: String, select: false })
+  @Prop({ type: String, select: false, index: { sparse: true } })
   passwordResetTokenHash?: string;
 
   @Prop({ type: Date, select: false })

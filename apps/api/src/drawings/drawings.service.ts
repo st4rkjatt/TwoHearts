@@ -86,6 +86,16 @@ export class DrawingsService {
     return this.repository.list(couple.id, Math.min(50, Math.max(1, limit)));
   }
 
+  /** Who is asked to come and draw. */
+  async partnerFor(
+    user: AuthenticatedRequestUser,
+  ): Promise<{ coupleId: string; partnerId: string }> {
+    const couple = await this.couplesService.getMyCouple(user);
+    if (couple?.status !== 'connected' || !couple.partner)
+      throw new ForbiddenException('Connect with your partner first');
+    return { coupleId: couple.id, partnerId: couple.partner.id };
+  }
+
   async latestForWallpaper(user: AuthenticatedRequestUser) {
     const couple = await this.couplesService.getMyCouple(user);
     if (couple?.status !== 'connected' || !couple.partner) return { coupleId: null, drawing: null };

@@ -77,6 +77,9 @@ export const STAGE_ACTION_SECONDS = {
   miss_you: 10.5,
   sorry_hug: 10,
   sorry_ears: 10.5,
+  slap: 7.5,
+  scold: 7.5,
+  nap_together: 24,
   end_together: 5,
 } as const;
 export type StageActionId = keyof typeof STAGE_ACTION_SECONDS;
@@ -112,7 +115,10 @@ export const STAGE_TOGETHER: Partial<Record<StageActionId, 'near' | 'facing' | '
   miss_you: 'near',
   sorry_hug: 'near',
   sorry_ears: 'near',
+  slap: 'near',
+  scold: 'near',
+  nap_together: 'sofa',
 };
-export const STAGE_TOGETHER_ACTIONS: readonly StageActionId[] = ['hold_hands', 'hug', 'handshake', 'sit_together', 'shoulder_rest', 'forehead_touch', 'cheek_kiss', 'cuddle', 'eye_contact', 'head_pat', 'hair_ruffle', 'tickle', 'shoulder_massage', 'emotional_comfort', 'head_massage', 'couple_dance', 'shared_laugh', 'pillow_fight', 'emotional_hug', 'reunion_hug', 'relax_together', 'forehead_kiss', 'cheek_pinch', 'nose_boop', 'good_morning', 'good_night', 'miss_you', 'sorry_hug', 'sorry_ears'];
+export const STAGE_TOGETHER_ACTIONS: readonly StageActionId[] = ['hold_hands', 'hug', 'handshake', 'sit_together', 'shoulder_rest', 'forehead_touch', 'cheek_kiss', 'cuddle', 'eye_contact', 'head_pat', 'hair_ruffle', 'tickle', 'shoulder_massage', 'emotional_comfort', 'head_massage', 'couple_dance', 'shared_laugh', 'pillow_fight', 'emotional_hug', 'reunion_hug', 'relax_together', 'forehead_kiss', 'cheek_pinch', 'nose_boop', 'good_morning', 'good_night', 'miss_you', 'sorry_hug', 'sorry_ears', 'slap', 'scold', 'nap_together'];
 /** Of those, the ones that go on until one of the two ends them (end_together) or the visit ends. */
 export const STAGE_HOLD_ACTIONS: readonly StageActionId[] = ['hug'];

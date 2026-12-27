@@ -7,7 +7,7 @@ import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { FirebaseGoogleIdentity } from './firebase-google-identity';
 import { AuthRateLimiter } from './auth-rate-limiter';
-import { NoopRecoveryNotifier } from './recovery-notifier';
+import { MailRecoveryNotifier, RECOVERY_NOTIFIER } from './recovery-notifier';
 
 @Module({
   imports: [
@@ -21,7 +21,7 @@ import { NoopRecoveryNotifier } from './recovery-notifier';
     AuthService,
     FirebaseGoogleIdentity,
     AuthRateLimiter,
-    NoopRecoveryNotifier,
+    { provide: RECOVERY_NOTIFIER, useClass: MailRecoveryNotifier },
     JwtAccessGuard,
   ],
   exports: [AuthService, FirebaseGoogleIdentity, JwtAccessGuard, JwtModule],

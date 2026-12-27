@@ -31,6 +31,7 @@ export interface PublicUser {
   profilePhotoId?: string;
   profilePhotoUrl?: string;
   coupleId?: string;
+  termsVersion?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -105,6 +106,7 @@ export class UsersService {
       shareLastSeen: user.shareLastSeen !== false,
       ...(user.profilePhotoId ? { profilePhotoId: user.profilePhotoId } : {}),
       ...(user.profilePhotoUrl ? { profilePhotoUrl: user.profilePhotoUrl } : {}),
+      ...(user.termsVersion ? { termsVersion: user.termsVersion } : {}),
       createdAt: user.createdAt.toISOString(),
       updatedAt: user.updatedAt.toISOString(),
     };

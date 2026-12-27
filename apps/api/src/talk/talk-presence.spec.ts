@@ -2,7 +2,8 @@ import { InMemoryCouplesRepository } from '../couples/couples.repository';
 import { CouplesService } from '../couples/couples.service';
 import { InMemoryUsersRepository } from '../users/users.repository';
 import { UsersService } from '../users/users.service';
-import { OFFLINE_GRACE_MS, TalkPresenceService } from './talk-presence.service';
+import { socketOptions } from '../messages/socket-origin';
+import { ENDED_GRACE_MS, OFFLINE_GRACE_MS, TalkPresenceService } from './talk-presence.service';
 import { TalkGateway } from './talk.gateway';
 
 type Data = { userId?: string; activeTalkCoupleId?: string };
@@ -46,6 +47,7 @@ async function build() {
       socket,
       join: () => gateway.join(socket as never),
       leave: () => gateway.leave(socket as never),
+      here: (active: boolean) => gateway.here(socket as never, { active }),
       drop: () => {
         live.delete(socket);
         gateway.handleDisconnect(socket as never);
@@ -205,5 +207,65 @@ describe('Talk presence', () => {
     const t = await build();
     jest.spyOn(t.users, 'updateById').mockRejectedValue(new Error('db down'));
     await expect(t.open(t.aman.id)).resolves.toBeDefined();
+  });
+
+  it('is away soon after the app leaves the screen, though the connection still stands', async () => {
+    const t = await build();
+    const phone = await t.open(t.aman.id);
+    await phone.join();
+    await phone.here(false);
+    await pass(OFFLINE_GRACE_MS - 1);
+    expect(t.toldPriya().at(-1)).toBe('in_talk');
+    await pass(1);
+    expect(t.toldPriya().at(-1)).toBe('offline');
+    await phone.here(true);
+    expect(await t.seen()).toEqual({ state: 'in_talk' });
+    expect(t.toldPriya().at(-1)).toBe('in_talk');
+  });
+
+  it('says nothing when the app only blinked, as for a permission question', async () => {
+    const t = await build();
+    const phone = await t.open(t.aman.id);
+    const before = t.toldPriya().length;
+    await phone.here(false);
+    await pass(1000);
+    await phone.here(true);
+    await pass(OFFLINE_GRACE_MS * 2);
+    expect(
+      t
+        .toldPriya()
+        .slice(before)
+        .every((state) => state === 'online'),
+    ).toBe(true);
+  });
+
+  it('stays there while a second phone is open, and tells of the canvas beside the state', async () => {
+    const t = await build();
+    const phone = await t.open(t.aman.id);
+    const tablet = await t.open(t.aman.id);
+    await phone.here(false);
+    await pass(OFFLINE_GRACE_MS);
+    expect(await t.seen()).toEqual({ state: 'online' });
+    Object.assign(tablet.socket.data, {
+      activeDrawingCoupleId: t.couple.id,
+      activeDrawingStreamId: 's1',
+    });
+    expect(await tablet.here(true)).toMatchObject({ ok: true, partner: { state: 'offline' } });
+    expect(await t.seen()).toEqual({ state: 'online', drawing: true });
+  });
+
+  it('hears of a lost network within 15 seconds', () => {
+    const { pingInterval, pingTimeout } = socketOptions;
+    expect(pingInterval + pingTimeout + ENDED_GRACE_MS).toBeLessThanOrEqual(15_000);
+  });
+
+  it('never gives away the time of someone who does not share it', async () => {
+    const t = await build();
+    await t.users.updateById(t.aman.id, { shareLastSeen: false });
+    const phone = await t.open(t.aman.id);
+    phone.drop();
+    await pass(OFFLINE_GRACE_MS);
+    expect(await t.seen()).toEqual({ state: 'offline' });
+    expect(await t.couples.sharesLastSeen(t.aman.id)).toBe(false);
   });
 });

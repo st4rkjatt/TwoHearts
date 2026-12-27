@@ -1,4 +1,4 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, Ip, Post } from '@nestjs/common';
 
 import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { AuthService } from './auth.service';
@@ -51,12 +51,14 @@ export class AuthController {
   }
 
   @Post('forgot-password')
-  async forgotPassword(@Body() input: ForgotPasswordDto) {
-    return { success: true, data: await this.authService.requestPasswordReset(input.email) };
+  @HttpCode(200)
+  async forgotPassword(@Body() input: ForgotPasswordDto, @Ip() ip?: string) {
+    return { success: true, data: await this.authService.requestPasswordReset(input.email, ip) };
   }
 
   @Post('reset-password')
-  async resetPassword(@Body() input: ResetPasswordDto) {
-    return { success: true, data: await this.authService.resetPassword(input) };
+  @HttpCode(200)
+  async resetPassword(@Body() input: ResetPasswordDto, @Ip() ip?: string) {
+    return { success: true, data: await this.authService.resetPassword(input, ip) };
   }
 }

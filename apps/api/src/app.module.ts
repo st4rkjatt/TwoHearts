@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { loadEnvironment } from '@twohearts/config';
 
+import { DiagnosticsModule } from './diagnostics/crash-reports';
+import { MetricsModule } from './metrics/pair-metrics';
 import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './health/health.module';
 import { AuthModule } from './auth/auth.module';
@@ -13,7 +15,9 @@ import { MoodDaysModule } from './mood-days/mood-days.module';
 import { TalkModule } from './talk/talk.module';
 import { AccountDeletionModule } from './account-deletion/account-deletion.module';
 import { AdminModule } from './admin/admin.module';
+import { ExperimentsModule } from './experiments/experiments.module';
 import { LegalModule } from './legal/legal.module';
+import { SafetyModule } from './safety/safety.module';
 
 @Module({
   imports: [
@@ -32,6 +36,10 @@ import { LegalModule } from './legal/legal.module';
     MoodDaysModule,
     AccountDeletionModule,
     AdminModule,
+    SafetyModule,
+    DiagnosticsModule,
+    MetricsModule,
+    ExperimentsModule,
     LegalModule,
   ],
 })

@@ -310,12 +310,14 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
       if (transitionedOffline && this.server) {
         void this.couplesService
           .getMyCouple({ id: userId, email: '' })
-          .then((couple) => {
+          .then(async (couple) => {
             if (couple?.status === 'connected') {
+              const sharesTime = await this.couplesService.sharesLastSeen(userId);
               this.server.to(this.room(couple.id)).emit('partner:presence', {
                 userId,
                 online: false,
-                timestamp: new Date().toISOString(),
+                // The moment of going is the last-seen time, and theirs to share or not.
+                ...(sharesTime ? { timestamp: new Date().toISOString() } : {}),
               });
             }
           })
@@ -532,6 +534,15 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
       return presence;
     }
     return { activeUserIds: joiningClient?.data.userId ? [joiningClient.data.userId] : [] };
+  }
+
+  /** To the phones of one person, on their own sockets. */
+  tellMember(
+    userId: string,
+    event: 'hug:door' | 'question:answered' | 'drawing:invited',
+    payload: unknown,
+  ): void {
+    this.server?.to(userRoom(userId)).emit(event, payload);
   }
 
   broadcastNotification(userId: string, payload: unknown): void {

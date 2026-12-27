@@ -7,6 +7,9 @@ import { AuthService } from './auth.service';
 import { AuthRateLimiter } from './auth-rate-limiter';
 import type { FirebaseGoogleIdentity } from './firebase-google-identity';
 
+/** The letter is not waited for: how long the answer takes must not tell who has an account. */
+const sent = () => new Promise((resolve) => setTimeout(resolve, 20));
+
 describe('AuthService', () => {
   const buildService = () => {
     const repository = new InMemoryUsersRepository();
@@ -14,10 +17,11 @@ describe('AuthService', () => {
     const jwtService = new JwtService({ secret: 'test-only-secret' });
     const deliveredTokens: string[] = [];
     const notifier = {
+      ready: true,
       deliver: async (_email: string, token: string) => void deliveredTokens.push(token),
     };
     const googleIdentity = {
-      verify: jest.fn(async (_token: string): ReturnType<FirebaseGoogleIdentity['verify']> => ({
+      verify: jest.fn(async (): ReturnType<FirebaseGoogleIdentity['verify']> => ({
         uid: 'firebase-google-uid',
         email: 'rahul@example.test',
         name: 'Rahul from Google',
@@ -56,11 +60,11 @@ describe('AuthService', () => {
     );
     await repository.updateById(user.id, { switchedOffAt: new Date() });
     for (const attempt of [
-      service.login({ email: rahul.email, password: rahul.password }),
-      service.googleLogin('a-google-token'),
-      service.refresh(refreshToken),
+      () => service.login({ email: rahul.email, password: rahul.password }),
+      () => service.googleLogin('a-google-token'),
+      () => service.refresh(refreshToken),
     ]) {
-      await expect(attempt).rejects.toThrow('This account is switched off');
+      await expect(attempt()).rejects.toThrow('This account is switched off');
     }
     // Who does not know the password learns nothing about the account.
     await expect(service.login({ email: rahul.email, password: 'wrong' })).rejects.toThrow(
@@ -135,10 +139,10 @@ describe('AuthService', () => {
     const { service, googleIdentity } = buildService();
     const original = await service.signup(rahul);
     await expect(service.googleLogin('firebase-test-token', undefined)).rejects.toThrow(
-      'Enter your TwoHearts password to connect Google.',
+      'Enter your Feelmii password to connect Google.',
     );
     await expect(service.googleLogin('firebase-test-token', 'wrong')).rejects.toThrow(
-      'Incorrect TwoHearts password.',
+      'Incorrect Feelmii password.',
     );
     const linked = await service.googleLogin('firebase-test-token', rahul.password);
     expect(linked.user.id).toBe(original.user.id);
@@ -179,12 +183,14 @@ describe('AuthService', () => {
     const { service, deliveredTokens } = buildService();
     const unknownResponse = await service.requestPasswordReset('nobody@example.test');
     expect(unknownResponse.message).toContain('If an account exists');
+    await sent();
     expect(deliveredTokens).toHaveLength(0);
 
     await service.signup(rahul);
     await expect(service.requestPasswordReset(rahul.email)).resolves.toEqual({
       message: 'If an account exists, recovery instructions will be sent.',
     });
+    await sent();
     expect(deliveredTokens).toHaveLength(1);
     const recoveryToken = deliveredTokens[0];
     if (!recoveryToken) throw new Error('Expected a recovery token to be delivered');
@@ -201,6 +207,59 @@ describe('AuthService', () => {
     ).resolves.toMatchObject({
       user: { email: rahul.email },
     });
+  });
+
+  it('uses a link once, only the newest one, and ends every session', async () => {
+    const { service, repository, deliveredTokens } = buildService();
+    const ended: string[] = [];
+    service.onSessionsEnded((userId) => ended.push(userId));
+    service.onSessionsEnded(() => {
+      throw new Error('one listener that fails must not undo the new password');
+    });
+    const { user, refreshToken } = await service.signup(rahul);
+    await service.requestPasswordReset(rahul.email);
+    await sent();
+    await service.requestPasswordReset(rahul.email);
+    await sent();
+    const [older, newest] = deliveredTokens as [string, string];
+    await expect(
+      service.resetPassword({ token: older, newPassword: 'AnotherSecure123!' }),
+    ).rejects.toThrow('Invalid or expired');
+    // Opened on two phones at the same moment.
+    const both = await Promise.allSettled([
+      service.resetPassword({ token: newest, newPassword: 'PhoneOneSecure1!' }),
+      service.resetPassword({ token: newest, newPassword: 'PhoneTwoSecure2!' }),
+    ]);
+    expect(both.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(ended).toEqual([user.id]);
+    await expect(service.refresh(refreshToken)).rejects.toThrow('revoked');
+    await expect(
+      service.resetPassword({ token: newest, newPassword: 'OnceMoreSecure3!' }),
+    ).rejects.toThrow('Invalid or expired');
+    expect((await repository.findById(user.id))?.passwordResetTokenHash).toBeUndefined();
+  });
+
+  it('refuses a link after its time, and says for everyone when no letter can be sent', async () => {
+    const { service, repository, deliveredTokens } = buildService();
+    const { user } = await service.signup(rahul);
+    await service.requestPasswordReset(rahul.email);
+    await sent();
+    await repository.updateById(user.id, { passwordResetExpiresAt: new Date(Date.now() - 1) });
+    await expect(
+      service.resetPassword({ token: deliveredTokens[0]!, newPassword: 'TooLateSecure12!' }),
+    ).rejects.toThrow('Invalid or expired');
+
+    Object.assign(service, { recoveryNotifier: { ready: false, deliver: jest.fn() } });
+    for (const email of [rahul.email, 'nobody@example.test']) {
+      await expect(service.requestPasswordReset(email)).rejects.toThrow('not available right now');
+    }
+  });
+
+  it('keeps the wording of the terms that was agreed to', async () => {
+    const { service, repository } = buildService();
+    const { user } = await service.signup({ ...rahul, acceptedTerms: '2026-12-27' });
+    expect(user.termsVersion).toBe('2026-12-27');
+    expect((await repository.findById(user.id))?.termsAcceptedAt).toBeInstanceOf(Date);
   });
 
   it('does not allow a user profile service call to cross user IDs', async () => {

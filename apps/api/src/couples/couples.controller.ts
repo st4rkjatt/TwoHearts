@@ -63,6 +63,9 @@ export class CouplesController {
             notification: created.notification,
             unreadCount: created.unreadCount,
           });
+          void this.notifications
+            .alertConnected(couple.partner.id, couple.id)
+            .catch(() => undefined);
         }
       } catch {
         // Pairing remains successful even if inbox notification creation fails.

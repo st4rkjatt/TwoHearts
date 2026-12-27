@@ -21,7 +21,10 @@ export interface StoredCouple {
   inviteKind: CoupleInviteKind;
   pairingCodeHash: string;
   inviteTokenHash?: string;
+  /** The end of the whole invite, not of the code: see couple.schema.ts. */
   pairingCodeExpiresAt: Date;
+  codeExpiresAt?: Date;
+  linkExpiresAt?: Date;
   pairingCodeConsumedAt?: Date;
   inviteFailedAttempts: number;
   declinedUserIds: string[];
@@ -37,11 +40,15 @@ export interface CreatePendingCouple {
   pairingCodeHash: string;
   inviteTokenHash?: string;
   pairingCodeExpiresAt: Date;
+  codeExpiresAt?: Date;
+  linkExpiresAt?: Date;
 }
 
 export interface RotatePendingCouple {
   inviteKind?: CoupleInviteKind;
   inviteTokenHash?: string;
+  codeExpiresAt?: Date;
+  linkExpiresAt?: Date;
 }
 
 export function isDuplicateKeyError(error: unknown): boolean {
@@ -54,7 +61,7 @@ export function isDuplicateKeyError(error: unknown): boolean {
 }
 
 const PRIVATE_SELECT =
-  '+pairingCodeHash +inviteTokenHash +pairingCodeExpiresAt +pairingCodeConsumedAt +inviteFailedAttempts +declinedUserIds +joinRequest';
+  '+pairingCodeHash +inviteTokenHash +pairingCodeExpiresAt +codeExpiresAt +linkExpiresAt +pairingCodeConsumedAt +inviteFailedAttempts +declinedUserIds +joinRequest';
 
 function toJoinRequest(value: unknown): CoupleJoinRequest | undefined {
   if (!value || typeof value !== 'object') return undefined;
@@ -97,6 +104,8 @@ function toStoredCouple(value: CoupleDocument | Record<string, unknown>): Stored
     ...(typeof raw.inviteTokenHash === 'string' ? { inviteTokenHash: raw.inviteTokenHash } : {}),
     pairingCodeExpiresAt:
       raw.pairingCodeExpiresAt instanceof Date ? raw.pairingCodeExpiresAt : new Date(0),
+    ...(raw.codeExpiresAt instanceof Date ? { codeExpiresAt: raw.codeExpiresAt } : {}),
+    ...(raw.linkExpiresAt instanceof Date ? { linkExpiresAt: raw.linkExpiresAt } : {}),
     ...(raw.pairingCodeConsumedAt instanceof Date
       ? { pairingCodeConsumedAt: raw.pairingCodeConsumedAt }
       : {}),
@@ -152,6 +161,8 @@ export interface CouplesRepository {
     now: Date,
   ): Promise<StoredCouple | undefined>;
   markUnpaired(id: string, now: Date): Promise<StoredCouple | undefined>;
+  /** The newest record that has both in it: as a couple, or one asking the other. */
+  findMeeting(oneId: string, otherId: string): Promise<StoredCouple | undefined>;
 }
 
 @Injectable()
@@ -222,6 +233,8 @@ export class InMemoryCouplesRepository implements CouplesRepository {
       pairingCodeHash: input.pairingCodeHash,
       ...(input.inviteTokenHash ? { inviteTokenHash: input.inviteTokenHash } : {}),
       pairingCodeExpiresAt: input.pairingCodeExpiresAt,
+      ...(input.codeExpiresAt ? { codeExpiresAt: input.codeExpiresAt } : {}),
+      ...(input.linkExpiresAt ? { linkExpiresAt: input.linkExpiresAt } : {}),
       inviteFailedAttempts: 0,
       declinedUserIds: [],
       createdAt: now,
@@ -289,6 +302,8 @@ export class InMemoryCouplesRepository implements CouplesRepository {
       pairingCodeHash,
       inviteTokenHash: extras?.inviteTokenHash,
       pairingCodeExpiresAt,
+      codeExpiresAt: extras?.codeExpiresAt,
+      linkExpiresAt: extras?.linkExpiresAt,
       pairingCodeConsumedAt: undefined,
       inviteFailedAttempts: 0,
       declinedUserIds: [],
@@ -320,6 +335,10 @@ export class InMemoryCouplesRepository implements CouplesRepository {
     const updated: StoredCouple = {
       ...couple,
       joinRequest: request,
+      // A request that was made in time keeps its own time, even past the end of the invite.
+      pairingCodeExpiresAt: new Date(
+        Math.max(couple.pairingCodeExpiresAt.getTime(), request.expiresAt.getTime()),
+      ),
       updatedAt: now,
     };
     this.couples.set(id, updated);
@@ -436,6 +455,20 @@ export class InMemoryCouplesRepository implements CouplesRepository {
     this.couples.set(id, updated);
     return updated;
   }
+
+  async findMeeting(oneId: string, otherId: string): Promise<StoredCouple | undefined> {
+    const asked = (couple: StoredCouple, ownerId: string, requesterId: string) =>
+      couple.createdByUserId === ownerId &&
+      (couple.joinRequest?.userId === requesterId || couple.declinedUserIds.includes(requesterId));
+    return [...this.couples.values()]
+      .filter(
+        (couple) =>
+          (couple.userIds.includes(oneId) && couple.userIds.includes(otherId)) ||
+          asked(couple, oneId, otherId) ||
+          asked(couple, otherId, oneId),
+      )
+      .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0];
+  }
 }
 
 @Injectable()
@@ -498,6 +531,8 @@ export class MongoCouplesRepository implements CouplesRepository {
       pairingCodeHash: input.pairingCodeHash,
       ...(input.inviteTokenHash ? { inviteTokenHash: input.inviteTokenHash } : {}),
       pairingCodeExpiresAt: input.pairingCodeExpiresAt,
+      ...(input.codeExpiresAt ? { codeExpiresAt: input.codeExpiresAt } : {}),
+      ...(input.linkExpiresAt ? { linkExpiresAt: input.linkExpiresAt } : {}),
       inviteFailedAttempts: 0,
       declinedUserIds: [],
     });
@@ -560,6 +595,11 @@ export class MongoCouplesRepository implements CouplesRepository {
     } else {
       unsetFields.inviteTokenHash = 1;
     }
+    for (const key of ['codeExpiresAt', 'linkExpiresAt'] as const) {
+      const until = extras?.[key];
+      if (until) setFields[key] = until;
+      else unsetFields[key] = 1;
+    }
     const value = await this.model
       .findOneAndUpdate(
         { _id: id, status: 'pending' },
@@ -596,6 +636,8 @@ export class MongoCouplesRepository implements CouplesRepository {
         },
         {
           $set: { joinRequest: request, updatedAt: now },
+          // A request that was made in time keeps its own time, even past the end of the invite.
+          $max: { pairingCodeExpiresAt: request.expiresAt },
         },
         { new: true },
       )
@@ -717,6 +759,26 @@ export class MongoCouplesRepository implements CouplesRepository {
         },
         { new: true },
       )
+      .select(PRIVATE_SELECT)
+      .lean()
+      .exec();
+    return value ? toStoredCouple(value) : undefined;
+  }
+
+  async findMeeting(oneId: string, otherId: string): Promise<StoredCouple | undefined> {
+    const asked = (createdByUserId: string, requesterId: string) => [
+      { createdByUserId, 'joinRequest.userId': requesterId },
+      { createdByUserId, declinedUserIds: requesterId },
+    ];
+    const value = await this.model
+      .findOne({
+        $or: [
+          { userIds: { $all: [oneId, otherId] } },
+          ...asked(oneId, otherId),
+          ...asked(otherId, oneId),
+        ],
+      })
+      .sort({ updatedAt: -1 })
       .select(PRIVATE_SELECT)
       .lean()
       .exec();

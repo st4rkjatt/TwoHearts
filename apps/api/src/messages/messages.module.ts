@@ -16,6 +16,7 @@ import { MessageRateLimiter } from './message-rate-limiter';
 import { MessagesController } from './messages.controller';
 import { MessagesGateway } from './messages.gateway';
 import { MessagesService } from './messages.service';
+import { SessionCloser } from './session-closer';
 
 const mongoImports = process.env.MONGO_URI
   ? [
@@ -67,7 +68,8 @@ const mongoImports = process.env.MONGO_URI
     { provide: MessageRateLimiter, useFactory: () => new MessageRateLimiter() },
     MessagesService,
     MessagesGateway,
+    SessionCloser,
   ],
-  exports: [MessagesGateway],
+  exports: [MessagesGateway, MESSAGES_REPOSITORY],
 })
 export class MessagesModule {}

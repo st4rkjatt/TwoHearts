@@ -39,5 +39,6 @@ const withMongo = Boolean(process.env.MONGO_URI);
     },
     MoodDaysService,
   ],
+  exports: [MoodDaysService],
 })
 export class MoodDaysModule {}

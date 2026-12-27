@@ -20,6 +20,13 @@ export const COLLECTIONS = {
   talkSessions: 'talkSessions',
   notifications: 'app_notifications',
   phones: 'notification_devices',
+  blocks: 'blocks',
+  reports: 'safety_reports',
+  pairMilestones: 'pair_milestones',
+  doorHugs: 'door_hugs',
+  dailyAnswers: 'daily_answers',
+  /** Not erased: it names nobody. */
+  crashes: 'crash_reports',
   /** Not erased: the short record that it was asked and done. */
   requests: 'accountDeletionRequests',
 } as const;
@@ -88,12 +95,28 @@ export class AccountEraser {
       db.collection(COLLECTIONS.chatKeys).deleteMany({ userId }),
       db.collection(COLLECTIONS.drawings).deleteMany({ senderUserId: userId }),
       db.collection(COLLECTIONS.moodDays).deleteMany({ userId }),
+      db.collection(COLLECTIONS.doorHugs).deleteMany({ coupleId: { $in: coupleIds } }),
+      db.collection(COLLECTIONS.dailyAnswers).deleteMany({ userId }),
       db.collection(COLLECTIONS.talkSessions).deleteMany({ coupleId: { $in: coupleIds } }),
       // The partner's inbox too: those lines say what this person sent.
       db
         .collection(COLLECTIONS.notifications)
         .deleteMany({ $or: [{ userId }, { actorUserId: userId }] }),
       this.forgetPhones(userId),
+      db
+        .collection(COLLECTIONS.blocks)
+        .deleteMany({ $or: [{ blockerUserId: userId }, { blockedUserId: userId }] }),
+      db.collection(COLLECTIONS.reports).deleteMany({ reporterUserId: userId }),
+      db
+        .collection(COLLECTIONS.pairMilestones)
+        .deleteMany({ $or: [{ inviterId: userId }, { coupleId: { $in: coupleIds } }] }),
+      // What others reported about them stays until it was looked at; after that only the fact does.
+      db
+        .collection(COLLECTIONS.reports)
+        .updateMany(
+          { reportedUserId: userId, status: { $in: ['resolved', 'dismissed'] } },
+          { $set: { messages: [] }, $unset: { details: 1 } },
+        ),
       couples.updateMany({ 'joinRequest.userId': userId }, { $unset: { joinRequest: 1 } }),
       couples.updateMany({ declinedUserIds: userId }, {
         $pull: { declinedUserIds: userId },

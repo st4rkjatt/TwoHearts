@@ -31,6 +31,12 @@ export type StoredAppNotification = {
 
 export type CreateAppNotification = Omit<StoredAppNotification, 'id' | 'readAt' | 'createdAt'>;
 
+/** All read, or all unread, chat messages of one couple, shown as one row under the newest. */
+export type ChatGroup = { newest: StoredAppNotification; count: number };
+/** Which chat rows a tap on a group means. What came after `upTo` was not on the screen. */
+export type ChatGroupRange = { coupleId: string; upTo: Date; read: boolean };
+export const INVITE_SETTLED = 'This request is no longer open.';
+
 export interface AppNotificationsRepository {
   createIdempotent(
     input: CreateAppNotification,
@@ -46,6 +52,26 @@ export interface AppNotificationsRepository {
     nextCursor?: string;
   }>;
   countUnread(userId: string): Promise<number>;
+  /** Every kind but chat, newest first. */
+  listOthers(
+    userId: string,
+    limit: number,
+    filter: AppNotificationFilter,
+    before?: Date,
+  ): Promise<StoredAppNotification[]>;
+  chatGroups(userId: string, filter: AppNotificationFilter): Promise<ChatGroup[]>;
+  markChatRead(userId: string, range: ChatGroupRange, now: Date): Promise<number>;
+  deleteChat(userId: string, range: ChatGroupRange): Promise<number>;
+  /** The messages behind the unread rows of these kinds. */
+  unreadEntities(userId: string, coupleId: string, kinds: AppNotificationKind[]): Promise<string[]>;
+  markReadByEntities(
+    userId: string,
+    kinds: AppNotificationKind[],
+    entityIds: string[],
+    now: Date,
+  ): Promise<number>;
+  /** The row about a request to connect stays as history, without anything left to do. */
+  settleInvite(userId: string, coupleId: string, now: Date): Promise<number>;
   markRead(
     userId: string,
     id: string,
@@ -119,6 +145,10 @@ function matchesFilter(item: StoredAppNotification, filter: AppNotificationFilte
   return true;
 }
 
+/** Which rows of the chat a filter still shows. */
+const chatShown = (filter: AppNotificationFilter): boolean =>
+  filter === 'all' || filter === 'unread' || filter === 'notes';
+
 function isDuplicateKeyError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: number }).code === 11000;
 }
@@ -158,6 +188,90 @@ export class InMemoryAppNotificationsRepository implements AppNotificationsRepos
 
   async countUnread(userId: string) {
     return [...this.items.values()].filter((item) => item.userId === userId && !item.readAt).length;
+  }
+
+  private ofUser(userId: string): StoredAppNotification[] {
+    return [...this.items.values()]
+      .filter((item) => item.userId === userId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }
+
+  private inChatRange(userId: string, { coupleId, upTo, read }: ChatGroupRange) {
+    return this.ofUser(userId).filter(
+      (item) =>
+        item.kind === 'chat' &&
+        item.coupleId === coupleId &&
+        Boolean(item.readAt) === read &&
+        item.createdAt.getTime() <= upTo.getTime(),
+    );
+  }
+
+  async listOthers(userId: string, limit: number, filter: AppNotificationFilter, before?: Date) {
+    return this.ofUser(userId)
+      .filter(
+        (item) =>
+          item.kind !== 'chat' &&
+          matchesFilter(item, filter) &&
+          (!before || item.createdAt.getTime() < before.getTime()),
+      )
+      .slice(0, limit);
+  }
+
+  async chatGroups(userId: string, filter: AppNotificationFilter) {
+    const groups = new Map<string, ChatGroup>();
+    for (const item of this.ofUser(userId)) {
+      if (item.kind !== 'chat' || !chatShown(filter) || !matchesFilter(item, filter)) continue;
+      const key = `${item.coupleId}:${Boolean(item.readAt)}`;
+      const group = groups.get(key);
+      if (group) group.count += 1;
+      else groups.set(key, { newest: item, count: 1 });
+    }
+    return [...groups.values()];
+  }
+
+  async markChatRead(userId: string, range: ChatGroupRange, now: Date) {
+    for (const item of this.inChatRange(userId, { ...range, read: false }))
+      this.items.set(item.id, { ...item, readAt: now });
+    return this.countUnread(userId);
+  }
+
+  async deleteChat(userId: string, range: ChatGroupRange) {
+    for (const item of this.inChatRange(userId, range)) this.items.delete(item.id);
+    return this.countUnread(userId);
+  }
+
+  async unreadEntities(userId: string, coupleId: string, kinds: AppNotificationKind[]) {
+    return this.ofUser(userId).flatMap((item) =>
+      kinds.includes(item.kind) && item.coupleId === coupleId && !item.readAt && item.entityId
+        ? [item.entityId]
+        : [],
+    );
+  }
+
+  async markReadByEntities(
+    userId: string,
+    kinds: AppNotificationKind[],
+    entityIds: string[],
+    now: Date,
+  ) {
+    const wanted = new Set(entityIds);
+    for (const item of this.ofUser(userId))
+      if (kinds.includes(item.kind) && item.entityId && wanted.has(item.entityId) && !item.readAt)
+        this.items.set(item.id, { ...item, readAt: now });
+    return this.countUnread(userId);
+  }
+
+  async settleInvite(userId: string, coupleId: string, now: Date) {
+    for (const item of this.ofUser(userId))
+      if (item.entityId === coupleId && item.targetParams.kind === 'invite_request')
+        this.items.set(item.id, {
+          ...item,
+          body: INVITE_SETTLED,
+          targetRoute: '/home',
+          targetParams: { kind: 'invite_settled' },
+          readAt: item.readAt ?? now,
+        });
+    return this.countUnread(userId);
   }
 
   async markRead(userId: string, id: string, now: Date) {
@@ -275,12 +389,7 @@ export class MongoAppNotificationsRepository implements AppNotificationsReposito
   }
 
   async listForUser(userId: string, limit: number, filter: AppNotificationFilter, before?: Date) {
-    const query: Record<string, unknown> = { userId };
-    if (filter === 'unread') query.readAt = { $exists: false };
-    else if (filter === 'drawing') query.kind = 'drawing';
-    else if (filter === 'notes') query.kind = { $in: ['love-note', 'chat', 'reaction'] };
-    else if (filter === 'moods') query.kind = { $in: ['mood', 'interaction'] };
-    else if (filter === 'partner') query.kind = 'pairing';
+    const query: Record<string, unknown> = { userId, ...this.filterQuery(filter, true) };
     if (before) query.createdAt = { $lt: before };
 
     const [values, unreadCount] = await Promise.all([
@@ -300,6 +409,124 @@ export class MongoAppNotificationsRepository implements AppNotificationsReposito
 
   async countUnread(userId: string) {
     return this.model.countDocuments({ userId, readAt: { $exists: false } }).exec();
+  }
+
+  private chatRange(userId: string, { coupleId, upTo, read }: ChatGroupRange) {
+    return {
+      userId,
+      coupleId,
+      kind: 'chat',
+      readAt: { $exists: read },
+      createdAt: { $lte: upTo },
+    };
+  }
+
+  async listOthers(userId: string, limit: number, filter: AppNotificationFilter, before?: Date) {
+    const values = await this.model
+      .find({
+        userId,
+        ...this.filterQuery(filter, false),
+        ...(before ? { createdAt: { $lt: before } } : {}),
+      })
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(limit)
+      .lean()
+      .exec();
+    return values.map(toStored);
+  }
+
+  private filterQuery(filter: AppNotificationFilter, withChat: boolean): Record<string, unknown> {
+    if (filter === 'drawing') return { kind: 'drawing' };
+    if (filter === 'moods') return { kind: { $in: ['mood', 'interaction'] } };
+    if (filter === 'partner') return { kind: 'pairing' };
+    if (filter === 'notes')
+      return { kind: { $in: ['love-note', ...(withChat ? ['chat'] : []), 'reaction'] } };
+    return {
+      ...(withChat ? {} : { kind: { $ne: 'chat' } }),
+      ...(filter === 'unread' ? { readAt: { $exists: false } } : {}),
+    };
+  }
+
+  async chatGroups(userId: string, filter: AppNotificationFilter) {
+    if (!chatShown(filter)) return [];
+    const groups = await this.model
+      .aggregate<{ count: number; newest: Record<string, unknown> }>([
+        {
+          $match: {
+            userId,
+            kind: 'chat',
+            ...(filter === 'unread' ? { readAt: { $exists: false } } : {}),
+          },
+        },
+        { $sort: { createdAt: -1, _id: -1 } },
+        {
+          $group: {
+            _id: { coupleId: '$coupleId', read: { $gt: ['$readAt', null] } },
+            count: { $sum: 1 },
+            newest: { $first: '$$ROOT' },
+          },
+        },
+      ])
+      .exec();
+    return groups.map(({ count, newest }) => ({ count, newest: toStored(newest) }));
+  }
+
+  async markChatRead(userId: string, range: ChatGroupRange, now: Date) {
+    await this.model
+      .updateMany(this.chatRange(userId, { ...range, read: false }), { $set: { readAt: now } })
+      .exec();
+    return this.countUnread(userId);
+  }
+
+  async deleteChat(userId: string, range: ChatGroupRange) {
+    await this.model.deleteMany(this.chatRange(userId, range)).exec();
+    return this.countUnread(userId);
+  }
+
+  async unreadEntities(userId: string, coupleId: string, kinds: AppNotificationKind[]) {
+    const values = await this.model
+      .find({ userId, coupleId, kind: { $in: kinds }, readAt: { $exists: false } }, { entityId: 1 })
+      .lean()
+      .exec();
+    return values.flatMap(({ entityId }) => (entityId ? [entityId] : []));
+  }
+
+  async markReadByEntities(
+    userId: string,
+    kinds: AppNotificationKind[],
+    entityIds: string[],
+    now: Date,
+  ) {
+    if (entityIds.length)
+      await this.model
+        .updateMany(
+          {
+            userId,
+            kind: { $in: kinds },
+            entityId: { $in: entityIds },
+            readAt: { $exists: false },
+          },
+          { $set: { readAt: now } },
+        )
+        .exec();
+    return this.countUnread(userId);
+  }
+
+  async settleInvite(userId: string, coupleId: string, now: Date) {
+    const open = { userId, entityId: coupleId, 'targetParams.kind': 'invite_request' };
+    await this.model
+      .updateMany({ ...open, readAt: { $exists: false } }, { $set: { readAt: now } })
+      .exec();
+    await this.model
+      .updateMany(open, {
+        $set: {
+          body: INVITE_SETTLED,
+          targetRoute: '/home',
+          targetParams: { kind: 'invite_settled' },
+        },
+      })
+      .exec();
+    return this.countUnread(userId);
   }
 
   async markRead(userId: string, id: string, now: Date) {

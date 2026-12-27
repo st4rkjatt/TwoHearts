@@ -4,6 +4,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { AuthRateLimiter } from '../auth/auth-rate-limiter';
 import { MessagesModule } from '../messages/messages.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { BlocksModule } from '../safety/blocks.module';
 import { UsersModule } from '../users/users.module';
 import { Couple, CoupleSchema } from './couple.schema';
 import { CouplesController } from './couples.controller';
@@ -26,6 +27,7 @@ const mongoImports = process.env.MONGO_URI
 @Module({
   imports: [
     ...mongoImports,
+    BlocksModule,
     forwardRef(() => UsersModule),
     forwardRef(() => NotificationsModule),
     forwardRef(() => MessagesModule),

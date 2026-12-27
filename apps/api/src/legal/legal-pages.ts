@@ -3,6 +3,7 @@ import {
   DELETE_WITHIN_DAYS,
 } from '../account-deletion/account-deletion.service';
 import { PRIVACY_POLICY } from './privacy-policy';
+import { TERMS } from './terms';
 
 /** The same address as in the app's legal/PRIVACY_POLICY.md. */
 const CONTACT_EMAIL = 'triptrace.st4rk@gmail.com';
@@ -33,6 +34,7 @@ const DELETED = `<ul>
 <li>your moods, feelings, gifts, notifications and the link to your partner</li>
 <li>the messages, love notes, photos, voice notes, files and drawings you sent</li>
 <li>your phone's notification address and the public half of your chat key</li>
+<li>the list of people you blocked and the reports you sent</li>
 </ul>`;
 
 const escaped = (text: string) =>
@@ -61,6 +63,8 @@ function html(markdown: string): string {
 
 export const privacyPage = () =>
   page('Privacy policy', html(PRIVACY_POLICY.replace(/^# .*\n/, '')));
+
+export const termsPage = () => page('Terms of use', html(TERMS.replace(/^# .*\n/, '')));
 
 /**
  * Where an invite link leads: chats make only web links tappable, not the app's own. The secret stands behind
@@ -97,4 +101,47 @@ export const deleteAccountPage = () =>
 <p>We delete:</p>
 ${DELETED}
 <p>What your partner sent stays with them. We keep a short record that you asked and that it was done. More in our <a href="/privacy">privacy policy</a>.</p>`,
+  );
+
+/**
+ * Where the letter for a forgotten password leads, on any phone or computer. The secret stands behind
+ * the #: it goes to the server only together with the new password, and not into any record.
+ */
+export const resetPasswordPage = () =>
+  page(
+    'Choose a new password',
+    `<div id="ask">
+<p>Use at least 12 characters.</p>
+<form id="form">
+<p><label for="one">New password</label><br><input id="one" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></p>
+<p><label for="two">The same again</label><br><input id="two" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></p>
+<p id="wrong" role="alert"></p>
+<p><button id="save" type="submit">Save password</button></p>
+</form>
+<p>A new password brings back your account and signs out every phone. It cannot bring back old locked messages on a new phone: their key was only ever on your old phone.</p>
+</div>
+<div id="done" hidden><h2>Your password is changed</h2><p>Open Feelmii and sign in with it.</p></div>
+<div id="old" hidden><h2>This link no longer works</h2><p>A link works once, for 30 minutes. In Feelmii tap <strong>Forgot password?</strong> to get a new one.</p></div>
+<style>input{font:inherit;padding:.7rem .9rem;width:100%;box-sizing:border-box;border:1px solid #C98AB2;border-radius:.8rem}button{font:inherit;font-weight:700;padding:.8rem 1.6rem;border:0;border-radius:2rem;background:#B8066F;color:#fff}#wrong{color:#A3123A;min-height:1.6em}</style>
+<script>
+(function(){
+var at=function(id){return document.getElementById(id)};
+var show=function(id){['ask','done','old'].forEach(function(one){at(one).hidden=one!==id})};
+var t=/[#&]t=([A-Za-z0-9_-]{32,128})/.exec(location.hash);
+history.replaceState(null,'',location.pathname);
+if(!t){show('old');return}
+at('form').addEventListener('submit',function(event){
+event.preventDefault();
+var word=at('one').value;
+if(word!==at('two').value){at('wrong').textContent='The two are not the same.';return}
+at('wrong').textContent='';at('save').disabled=true;
+fetch('/auth/reset-password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:t[1],newPassword:word})}).then(function(reply){
+if(reply.ok){show('done');return}
+if(reply.status===401){show('old');return}
+at('save').disabled=false;
+at('wrong').textContent=reply.status===429?'Too many tries. Please wait a while.':'That did not work. Please use 12 to 128 characters.';
+}).catch(function(){at('save').disabled=false;at('wrong').textContent='No connection. Please try again.'});
+});
+})();
+</script>`,
   );

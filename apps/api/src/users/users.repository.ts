@@ -37,6 +37,9 @@ export interface StoredUser {
   profilePhotoUrl?: string;
   coupleId?: string;
   switchedOffAt?: Date;
+  /** Which wording of the terms they agreed to, and when. */
+  termsVersion?: string;
+  termsAcceptedAt?: Date;
   refreshTokenHash?: string;
   refreshTokenExpiresAt?: Date;
   passwordResetTokenHash?: string;
@@ -60,6 +63,8 @@ export interface CreateStoredUser {
   relationshipStartDate?: string;
   mood?: string;
   shareMood?: boolean;
+  termsVersion?: string;
+  termsAcceptedAt?: Date;
 }
 
 export interface UpdateStoredUser {
@@ -81,6 +86,9 @@ export interface UpdateStoredUser {
   profilePhotoUrl?: string;
   coupleId?: string;
   switchedOffAt?: Date;
+  /** Which wording of the terms they agreed to, and when. */
+  termsVersion?: string;
+  termsAcceptedAt?: Date;
   refreshTokenHash?: string;
   refreshTokenExpiresAt?: Date;
   passwordResetTokenHash?: string;
@@ -94,9 +102,22 @@ export interface UsersRepository {
   linkFirebaseUid(id: string, uid: string, passwordHash: string): Promise<StoredUser | undefined>;
   findById(id: string): Promise<StoredUser | undefined>;
   findByResetTokenHash(tokenHash: string): Promise<StoredUser | undefined>;
+  /** Sets the new password and uses the link up in one step, ending every session. */
+  useResetToken(
+    tokenHash: string,
+    passwordHash: string,
+    now: Date,
+  ): Promise<StoredUser | undefined>;
   create(input: CreateStoredUser): Promise<StoredUser>;
   updateById(id: string, input: UpdateStoredUser): Promise<StoredUser | undefined>;
 }
+
+const ENDED_SESSION = {
+  passwordResetTokenHash: undefined,
+  passwordResetExpiresAt: undefined,
+  refreshTokenHash: undefined,
+  refreshTokenExpiresAt: undefined,
+} as const;
 
 function toStoredUser(value: UserDocument | Record<string, unknown>): StoredUser {
   const raw = value as UserDocument & Record<string, unknown>;
@@ -126,6 +147,8 @@ function toStoredUser(value: UserDocument | Record<string, unknown>): StoredUser
     ...(raw.profilePhotoUrl ? { profilePhotoUrl: raw.profilePhotoUrl } : {}),
     ...(raw.coupleId ? { coupleId: String(raw.coupleId) } : {}),
     ...(raw.switchedOffAt instanceof Date ? { switchedOffAt: raw.switchedOffAt } : {}),
+    ...(raw.termsVersion ? { termsVersion: String(raw.termsVersion) } : {}),
+    ...(raw.termsAcceptedAt instanceof Date ? { termsAcceptedAt: raw.termsAcceptedAt } : {}),
     ...(raw.refreshTokenHash ? { refreshTokenHash: String(raw.refreshTokenHash) } : {}),
     ...(raw.refreshTokenExpiresAt instanceof Date
       ? { refreshTokenExpiresAt: raw.refreshTokenExpiresAt }
@@ -178,6 +201,13 @@ export class InMemoryUsersRepository implements UsersRepository {
 
   async findByResetTokenHash(tokenHash: string): Promise<StoredUser | undefined> {
     return [...this.users.values()].find((user) => user.passwordResetTokenHash === tokenHash);
+  }
+
+  async useResetToken(tokenHash: string, passwordHash: string, now: Date) {
+    const user = await this.findByResetTokenHash(tokenHash);
+    if (!user?.passwordResetExpiresAt || user.passwordResetExpiresAt <= now) return undefined;
+    if (user.switchedOffAt) return undefined;
+    return this.updateById(user.id, { passwordHash, ...ENDED_SESSION });
   }
 
   async create(input: CreateStoredUser): Promise<StoredUser> {
@@ -270,6 +300,25 @@ export class MongoUsersRepository implements UsersRepository {
       .findOne({ passwordResetTokenHash: tokenHash })
       .select(
         '+firebaseUid +passwordHash +refreshTokenHash +refreshTokenExpiresAt +passwordResetTokenHash +passwordResetExpiresAt +coupleId',
+      )
+      .lean()
+      .exec();
+    return value ? toStoredUser(value) : undefined;
+  }
+
+  async useResetToken(tokenHash: string, passwordHash: string, now: Date) {
+    const value = await this.model
+      .findOneAndUpdate(
+        {
+          passwordResetTokenHash: tokenHash,
+          passwordResetExpiresAt: { $gt: now },
+          switchedOffAt: { $exists: false },
+        },
+        {
+          $set: { passwordHash },
+          $unset: Object.fromEntries(Object.keys(ENDED_SESSION).map((key) => [key, 1])),
+        },
+        { new: true },
       )
       .lean()
       .exec();

@@ -27,14 +27,6 @@ import {
 import { characterGroup } from './wardrobe';
 import { UsersService } from './users.service';
 
-function poseForMood(mood?: string): string {
-  if (mood === 'angry') return 'AngryCrossedArms';
-  if (mood === 'missing') return 'MissingPouting';
-  if (mood === 'sad') return 'SadDroopy';
-  if (mood === 'happy' || mood === 'loved' || mood === 'playful') return 'HappyMakeUp';
-  return 'IdleBreathing';
-}
-
 @Controller('users')
 @UseGuards(JwtAccessGuard)
 export class UsersController {
@@ -69,6 +61,11 @@ export class UsersController {
     const changes = Object.fromEntries(
       Object.entries(input).filter(([, value]) => value !== undefined),
     );
+    if (input.acceptedTerms) {
+      delete changes.acceptedTerms;
+      changes.termsVersion = input.acceptedTerms;
+      changes.termsAcceptedAt = new Date();
+    }
     if (input.dateOfBirth === null) changes.dateOfBirth = undefined;
     // Older clients can still update age by editing the date of birth.
     if (input.dateOfBirth !== undefined && input.age === undefined) changes.age = undefined;
@@ -186,15 +183,13 @@ export class UsersController {
                 unreadCount: created.unreadCount,
               });
             }
-            await this.notifications.sendMoodCard(couple.partner.id, {
-              eventId: created.eventId,
-              senderName: created.actorName,
-              avatarLook: user.avatarLook,
-              mood: input.mood,
-              pose: poseForMood(input.mood),
-              message: created.body,
-              actionType: 'mood',
-            });
+            void this.notifications
+              .sendMoodCard(couple.partner.id, {
+                eventId: created.eventId,
+                coupleId: couple.id,
+                actionType: 'mood',
+              })
+              .catch(() => undefined);
           }
         }
       } catch {

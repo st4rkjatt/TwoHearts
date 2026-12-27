@@ -40,5 +40,6 @@ const mongoImports = process.env.MONGO_URI
     },
     DrawingsService,
   ],
+  exports: [DrawingsService],
 })
 export class DrawingsModule {}

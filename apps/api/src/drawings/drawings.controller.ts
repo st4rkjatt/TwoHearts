@@ -1,10 +1,22 @@
-import { Body, Controller, Delete, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Optional,
+  Param,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { JwtAccessGuard } from '../auth/auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { MessagesGateway } from '../messages/messages.gateway';
+import { PairMetrics } from '../metrics/pair-metrics';
 import { NotificationsService } from '../notifications/notifications.service';
+import { drawTag } from '../notifications/push-alerts';
 import {
   CreateDrawingDto,
   ListDrawingsDto,
@@ -14,13 +26,21 @@ import {
 } from './drawing.dto';
 import { DrawingsService } from './drawings.service';
 
+const INVITE_AGAIN_MS = 60_000;
+const INVITE_LASTS_MS = 10 * 60_000;
+const MAX_REMEMBERED = 5000;
+
 @Controller('drawings')
 @UseGuards(JwtAccessGuard)
 export class DrawingsController {
+  /** When each person last asked their partner to come and draw. */
+  private readonly invited = new Map<string, number>();
+
   constructor(
     private readonly drawings: DrawingsService,
     private readonly gateway: MessagesGateway,
     private readonly notifications: NotificationsService,
+    @Optional() private readonly metrics?: PairMetrics,
   ) {}
 
   @Get()
@@ -43,6 +63,7 @@ export class DrawingsController {
     const result = await this.drawings.create(user, input);
     if (!result.duplicate) {
       this.gateway.broadcastDrawing(result.drawing.coupleId, result.drawing);
+      this.metrics?.gesture(result.drawing.coupleId, user.id);
       try {
         const created = await this.notifications.notifyDrawingSaved({
           recipientUserId: result.recipientUserId,
@@ -72,6 +93,38 @@ export class DrawingsController {
       success: true,
       data: { drawing: result.drawing, duplicate: result.duplicate },
     };
+  }
+
+  /** "Come and draw": on their screen at once, or on their phone. Pressed again within a minute, it is one invite. */
+  @Post('invite')
+  async invite(@CurrentUser() user: AuthenticatedRequestUser) {
+    const { coupleId, partnerId } = await this.drawings.partnerFor(user);
+    const now = Date.now();
+    const last = this.invited.get(user.id) ?? 0;
+    if (now - last >= INVITE_AGAIN_MS && !(await this.gateway.isUserDrawing(partnerId, coupleId))) {
+      this.invited.delete(user.id);
+      this.invited.set(user.id, now);
+      for (const oldest of this.invited.keys()) {
+        if (this.invited.size <= MAX_REMEMBERED) break;
+        this.invited.delete(oldest);
+      }
+      const expiresAt = new Date(now + INVITE_LASTS_MS);
+      this.gateway.tellMember(partnerId, 'drawing:invited', {
+        coupleId,
+        fromUserId: user.id,
+        expiresAt: expiresAt.toISOString(),
+      });
+      void this.notifications
+        .sendAlertPush(partnerId, 'draw-invite', {
+          alertId: `draw:${coupleId}:${now}`,
+          coupleId,
+          route: '/drawing',
+          tag: drawTag(coupleId),
+          expiresAt,
+        })
+        .catch(() => undefined);
+    }
+    return { success: true, data: { invited: true } };
   }
 
   @Post(':id/delivered')

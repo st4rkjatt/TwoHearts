@@ -19,9 +19,11 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { CouplesService } from '../couples/couples.service';
 import {
+  ChatGroupDto,
   ListNotificationsDto,
   OverlayHugDto,
   RegisterNotificationDeviceDto,
+  RemoveChatGroupDto,
   RemoveNotificationDeviceDto,
 } from './notifications.dto';
 import { NotificationsService } from './notifications.service';
@@ -40,7 +42,9 @@ export class NotificationsController {
   async list(@CurrentUser() user: AuthenticatedRequestUser, @Query() query: ListNotificationsDto) {
     return {
       success: true,
-      data: await this.notifications.listInbox(user.id, query.limit, query.filter, query.before),
+      data: await (query.grouped
+        ? this.notifications.listGroupedInbox(user.id, query.limit, query.filter, query.before)
+        : this.notifications.listInbox(user.id, query.limit, query.filter, query.before)),
     };
   }
 
@@ -80,6 +84,32 @@ export class NotificationsController {
     };
   }
 
+  @Post('chat/read')
+  @UseGuards(JwtAccessGuard)
+  async readChatGroup(@CurrentUser() user: AuthenticatedRequestUser, @Body() input: ChatGroupDto) {
+    return {
+      success: true,
+      data: await this.notifications.markChatGroupRead(user.id, input.coupleId, input.upTo),
+    };
+  }
+
+  @Delete('chat')
+  @UseGuards(JwtAccessGuard)
+  async removeChatGroup(
+    @CurrentUser() user: AuthenticatedRequestUser,
+    @Query() input: RemoveChatGroupDto,
+  ) {
+    return {
+      success: true,
+      data: await this.notifications.deleteChatGroup(
+        user.id,
+        input.coupleId,
+        input.upTo,
+        input.state === 'read',
+      ),
+    };
+  }
+
   @Post('devices')
   @UseGuards(JwtAccessGuard)
   async registerDevice(
@@ -98,11 +128,11 @@ export class NotificationsController {
     @CurrentUser() user: AuthenticatedRequestUser,
     @Body() input: RemoveNotificationDeviceDto,
   ) {
-    await this.notifications.revokeDeviceInstallation(input.installationId, input.token);
+    await this.notifications.revokeDeviceInstallation(input.installationId, input.token, user.id);
     return { success: true, data: { removed: true } };
   }
 
-  // After 'read' and 'devices', which it would otherwise take for an id.
+  // After 'read', 'chat' and 'devices', which it would otherwise take for an id.
   @Delete(':id')
   @UseGuards(JwtAccessGuard)
   async removeOne(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string) {

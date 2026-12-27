@@ -76,6 +76,8 @@ export interface MessagesRepository {
   /** Answers whether they had not seen that far yet. It never goes back. */
   markSeen(coupleId: string, userId: string, upTo: Date): Promise<boolean>;
   seenUpTo(coupleId: string, userId: string): Promise<Date | undefined>;
+  /** Those of the ids that belong to the couple's chat (not their notes) and are that old. */
+  writtenBy(coupleId: string, ids: string[], upTo: Date): Promise<string[]>;
 }
 
 function toStored(value: MessageDocument | Record<string, unknown>): StoredMessage {
@@ -246,6 +248,12 @@ export class InMemoryMessagesRepository implements MessagesRepository {
   async seenUpTo(coupleId: string, userId: string) {
     return this.seen.get(`${coupleId}:${userId}`);
   }
+  async writtenBy(coupleId: string, ids: string[], upTo: Date) {
+    return ids.filter((id) => {
+      const message = this.messages.get(id);
+      return message?.coupleId === coupleId && message.kind === 'chat' && message.createdAt <= upTo;
+    });
+  }
 }
 
 const ERASED = () => ({
@@ -390,5 +398,20 @@ export class MongoMessagesRepository implements MessagesRepository {
   async seenUpTo(coupleId: string, userId: string) {
     const value = await this.seenModel.findOne({ coupleId, userId }).lean().exec();
     return value?.upTo;
+  }
+  async writtenBy(coupleId: string, ids: string[], upTo: Date) {
+    const values = await this.model
+      .find(
+        {
+          _id: { $in: ids.filter((id) => isValidObjectId(id)) },
+          coupleId,
+          kind: 'chat',
+          createdAt: { $lte: upTo },
+        },
+        { _id: 1 },
+      )
+      .lean()
+      .exec();
+    return values.map(({ _id }) => String(_id));
   }
 }

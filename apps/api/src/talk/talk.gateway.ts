@@ -7,9 +7,11 @@ import {
   SubscribeMessage,
   WebSocketGateway,
 } from '@nestjs/websockets';
+import { Optional } from '@nestjs/common';
 import type { Server, Socket } from 'socket.io';
 
 import { CouplesService } from '../couples/couples.service';
+import { PairMetrics } from '../metrics/pair-metrics';
 import { MessageRateLimiter } from '../messages/message-rate-limiter';
 import { socketOptions } from '../messages/socket-origin';
 import { userRoom } from '../messages/socket-rooms';
@@ -19,18 +21,36 @@ import { parseFight } from './talk-fights';
 import { parseAnswerMoment, parseAskMoment, parsePlayMoment } from './talk-moments';
 import { parseSetPosture } from './talk-postures';
 import { parsePickUpFlower, parseSendFlower } from './talk-flowers';
-import { TalkPresence, TalkPresenceService } from './talk-presence.service';
+import {
+  ENDED_GRACE_MS,
+  OFFLINE_GRACE_MS,
+  TalkPresence,
+  TalkPresenceService,
+} from './talk-presence.service';
 import { TalkActionResult, TalkService } from './talk.service';
 import { parseVisitAction, parseVisitAnswer } from './talk-visits';
 
 // MessagesGateway checks the login token for every socket and sets userId.
 type TalkSocket = Socket & {
-  data: { userId?: string; activeTalkCoupleId?: string; talkQueue?: Promise<unknown> };
+  data: {
+    userId?: string;
+    activeTalkCoupleId?: string;
+    appInBackground?: boolean;
+    talkQueue?: Promise<unknown>;
+  };
 };
 
 type JoinReply =
   | { ok: true; coupleId: string; partner: TalkPresence; serverNow: string }
   | { ok: false; code: 'NOT_SIGNED_IN' | 'NOT_CONNECTED' };
+
+type HereReply = {
+  ok: boolean;
+  coupleId?: string;
+  partnerId?: string;
+  partner?: TalkPresence;
+  serverNow?: string;
+};
 
 type ActionReply =
   | { ok: true; version: number; serverNow: string }
@@ -53,6 +73,7 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     private readonly couplesService: CouplesService,
     private readonly presence: TalkPresenceService,
     private readonly talk: TalkService,
+    @Optional() private readonly metrics?: PairMetrics,
   ) {}
 
   private server?: Server;
@@ -80,12 +101,43 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
 
   async handleConnection(client: TalkSocket): Promise<void> {
     const userId = client.data.userId;
+    // A phone can come back online with the app still in the background.
+    client.data.appInBackground = client.handshake?.auth?.active === false;
     // A failed lookup must not break the connection that chat and drawing use as well.
-    if (userId) await this.presence.connected(userId).catch(() => undefined);
+    if (userId && !client.data.appInBackground)
+      await this.presence.connected(userId).catch(() => undefined);
   }
 
-  handleDisconnect(client: TalkSocket): void {
-    if (client.data.userId) this.presence.disconnected(client.data.userId);
+  handleDisconnect(client: TalkSocket, reason?: string): void {
+    // A phone in the background said goodbye already.
+    if (client.data.userId && !client.data.appInBackground) {
+      this.presence.disconnected(
+        client.data.userId,
+        reason === 'ping timeout' ? ENDED_GRACE_MS : OFFLINE_GRACE_MS,
+      );
+    }
+  }
+
+  /** The app is on the screen or not, or its drawing canvas was opened or closed. */
+  @SubscribeMessage('presence:here')
+  here(@ConnectedSocket() client: TalkSocket, @MessageBody() body: unknown): Promise<HereReply> {
+    return this.inOrder(client, async () => {
+      const userId = client.data.userId;
+      const active = (body as { active?: unknown } | null)?.active;
+      if (!userId || typeof active !== 'boolean') return { ok: false };
+      client.data.appInBackground = !active;
+      await this.presence.moved(userId, active);
+      const couple = await this.couplesService.getMyCouple({ id: userId, email: '' });
+      if (couple?.status !== 'connected' || !couple.partner) return { ok: true };
+      if (active) this.metrics?.opened(couple.id, userId);
+      return {
+        ok: true,
+        coupleId: couple.id,
+        partnerId: couple.partner.id,
+        partner: await this.presence.presenceOf(couple.partner.id, couple.id),
+        serverNow: new Date().toISOString(),
+      };
+    });
   }
 
   @SubscribeMessage('talk:join')
@@ -123,13 +175,17 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
 
   /** Works from Home as well, so it does not ask for a talk:join first. */
   @SubscribeMessage('talk:feeling:set')
-  setFeeling(
+  async setFeeling(
     @ConnectedSocket() client: TalkSocket,
     @MessageBody() body: unknown,
   ): Promise<ActionReply> {
-    return this.act(client, this.feelingLimit, parseSetFeeling(body), (userId, input) =>
-      this.talk.setFeeling(userId, input),
+    const input = parseSetFeeling(body);
+    const reply = await this.act(client, this.feelingLimit, input, (userId, action) =>
+      this.talk.setFeeling(userId, action),
     );
+    const { userId } = client.data;
+    if (reply.ok && userId && input?.feeling) this.metrics?.gesture(input.coupleId, userId);
+    return reply;
   }
 
   @SubscribeMessage('talk:feeling:keep')
@@ -224,7 +280,8 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
         this.fightLimit.assertAllowed(userId);
         const sent = await this.talk.fight(userId, input);
         if (!sent) return { ok: false };
-        for (const member of sent.members) this.server?.to(userRoom(member)).emit('talk:fight', sent.move);
+        for (const member of sent.members)
+          this.server?.to(userRoom(member)).emit('talk:fight', sent.move);
         return { ok: true };
       } catch {
         return { ok: false };
@@ -243,7 +300,10 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     );
     const { userId } = client.data;
     // Afterwards: the rose is there whether or not anyone could be told.
-    if (reply.ok && userId && input) void this.tellAboutFlower(userId, input);
+    if (reply.ok && userId && input) {
+      this.metrics?.gesture(input.coupleId, userId);
+      void this.tellAboutFlower(userId, input);
+    }
     return reply;
   }
 

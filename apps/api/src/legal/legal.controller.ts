@@ -1,6 +1,12 @@
 import { Controller, Get, Header } from '@nestjs/common';
 
-import { deleteAccountPage, joinPage, privacyPage } from './legal-pages';
+import {
+  deleteAccountPage,
+  joinPage,
+  privacyPage,
+  resetPasswordPage,
+  termsPage,
+} from './legal-pages';
 
 /** Open to everyone: the Play Store and invite links lead here. */
 @Controller()
@@ -16,6 +22,21 @@ export class LegalController {
   @Header('Referrer-Policy', 'no-referrer')
   join(): string {
     return joinPage();
+  }
+
+  @Get('terms')
+  @Header('Content-Type', 'text/html; charset=utf-8')
+  terms(): string {
+    return termsPage();
+  }
+
+  @Get('reset-password')
+  @Header('Content-Type', 'text/html; charset=utf-8')
+  @Header('Referrer-Policy', 'no-referrer')
+  @Header('Cache-Control', 'no-store')
+  @Header('X-Frame-Options', 'DENY')
+  resetPassword(): string {
+    return resetPasswordPage();
   }
 
   @Get('delete-account')
