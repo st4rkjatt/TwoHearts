@@ -47,6 +47,6 @@ If we change these rules in a way that matters to you, we tell you in the app an
 
 The Feelmii team
 
-- **Email:** triptrace.st4rk@gmail.com
+- **Email:** support@feelmii.com
 `;
 export const TERMS_VERSION = '2026-12-27';

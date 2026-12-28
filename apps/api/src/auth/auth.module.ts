@@ -1,6 +1,7 @@
 import { forwardRef, Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 
+import { Mailer } from '../common/mailer';
 import { UsersModule } from '../users/users.module';
 import { JwtAccessGuard } from './auth.guard';
 import { AuthController } from './auth.controller';
@@ -21,6 +22,7 @@ import { MailRecoveryNotifier, RECOVERY_NOTIFIER } from './recovery-notifier';
     AuthService,
     FirebaseGoogleIdentity,
     AuthRateLimiter,
+    Mailer,
     { provide: RECOVERY_NOTIFIER, useClass: MailRecoveryNotifier },
     JwtAccessGuard,
   ],

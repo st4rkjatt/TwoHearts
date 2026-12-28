@@ -74,7 +74,7 @@ You can say no to each of them, or change it later in your phone's settings.
 
 ## Deleting your account
 
-In the app, open **Profile**, then **Delete account**, and send the request. Without the app, write to triptrace.st4rk@gmail.com from the email address of your account.
+In the app, open **Profile**, then **Delete account**, and send the request. Without the app, write to support@feelmii.com from the email address of your account.
 
 - Within **24 hours** of your request your account is switched off.
 - Within **7 days** of your request it is deleted for good.
@@ -109,6 +109,6 @@ If we change this policy, we change the date at the top. If the change matters t
 
 The Feelmii team
 
-- **Email:** triptrace.st4rk@gmail.com
+- **Email:** support@feelmii.com
 - **Phone:** +91 78178 05747
 `;

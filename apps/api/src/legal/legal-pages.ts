@@ -2,11 +2,9 @@ import {
   DEACTIVATE_WITHIN_HOURS,
   DELETE_WITHIN_DAYS,
 } from '../account-deletion/account-deletion.service';
+import { CONTACT_EMAIL } from './contact';
 import { PRIVACY_POLICY } from './privacy-policy';
 import { TERMS } from './terms';
-
-/** The same address as in the app's legal/PRIVACY_POLICY.md. */
-const CONTACT_EMAIL = 'triptrace.st4rk@gmail.com';
 
 const page = (title: string, body: string) => `<!doctype html>
 <html lang="en">
