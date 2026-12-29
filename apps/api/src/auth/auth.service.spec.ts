@@ -7,9 +7,6 @@ import { AuthService } from './auth.service';
 import { AuthRateLimiter } from './auth-rate-limiter';
 import type { FirebaseGoogleIdentity } from './firebase-google-identity';
 
-/** The letter is not waited for: how long the answer takes must not tell who has an account. */
-const sent = () => new Promise((resolve) => setTimeout(resolve, 20));
-
 describe('AuthService', () => {
   const buildService = () => {
     const repository = new InMemoryUsersRepository();
@@ -183,14 +180,12 @@ describe('AuthService', () => {
     const { service, deliveredTokens } = buildService();
     const unknownResponse = await service.requestPasswordReset('nobody@example.test');
     expect(unknownResponse.message).toContain('If an account exists');
-    await sent();
     expect(deliveredTokens).toHaveLength(0);
 
     await service.signup(rahul);
     await expect(service.requestPasswordReset(rahul.email)).resolves.toEqual({
       message: 'If an account exists, recovery instructions will be sent.',
     });
-    await sent();
     expect(deliveredTokens).toHaveLength(1);
     const recoveryToken = deliveredTokens[0];
     if (!recoveryToken) throw new Error('Expected a recovery token to be delivered');
@@ -209,6 +204,40 @@ describe('AuthService', () => {
     });
   });
 
+  it('keeps Cloud Run active through SMTP and returns a generic response on failure', async () => {
+    const { service } = buildService();
+    await service.signup(rahul);
+    let fail!: () => void;
+    const pending = new Promise<void>((_, reject) => {
+      fail = () => reject(new Error('SMTP unavailable'));
+    });
+    Object.assign(service, { recoveryNotifier: { ready: true, deliver: () => pending } });
+    const previous = process.env.K_SERVICE;
+    process.env.K_SERVICE = 'test-service';
+    jest.useFakeTimers();
+    try {
+      const complete = jest.fn();
+      const known = service.requestPasswordReset(rahul.email).then((result) => {
+        complete();
+        return result;
+      });
+      const unknown = service.requestPasswordReset('absent@example.test');
+      const quick = jest.fn();
+      void unknown.then(quick);
+      await jest.advanceTimersByTimeAsync(3999);
+      expect(quick).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(quick).toHaveBeenCalled();
+      expect(complete).not.toHaveBeenCalled();
+      fail();
+      expect(await known).toEqual(await unknown);
+    } finally {
+      jest.useRealTimers();
+      if (previous === undefined) delete process.env.K_SERVICE;
+      else process.env.K_SERVICE = previous;
+    }
+  });
+
   it('uses a link once, only the newest one, and ends every session', async () => {
     const { service, repository, deliveredTokens } = buildService();
     const ended: string[] = [];
@@ -218,9 +247,7 @@ describe('AuthService', () => {
     });
     const { user, refreshToken } = await service.signup(rahul);
     await service.requestPasswordReset(rahul.email);
-    await sent();
     await service.requestPasswordReset(rahul.email);
-    await sent();
     const [older, newest] = deliveredTokens as [string, string];
     await expect(
       service.resetPassword({ token: older, newPassword: 'AnotherSecure123!' }),
@@ -243,7 +270,6 @@ describe('AuthService', () => {
     const { service, repository, deliveredTokens } = buildService();
     const { user } = await service.signup(rahul);
     await service.requestPasswordReset(rahul.email);
-    await sent();
     await repository.updateById(user.id, { passwordResetExpiresAt: new Date(Date.now() - 1) });
     await expect(
       service.resetPassword({ token: deliveredTokens[0]!, newPassword: 'TooLateSecure12!' }),

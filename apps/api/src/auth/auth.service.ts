@@ -208,14 +208,21 @@ export class AuthService {
     return tokens;
   }
 
-  /** The same answer, as fast, whether or not the address has an account. */
+  /** Respond generically even if the mailbox is unknown or delivery fails. */
   async requestPasswordReset(email: string, ip?: string): Promise<{ message: string }> {
     if (!this.recoveryNotifier.ready) {
       throw new ServiceUnavailableException('Password emails are not available right now.');
     }
     this.rateLimiter.check(`recovery:${email}`, 3, 15 * 60 * 1000);
     if (ip) this.rateLimiter.check(`recovery-ip:${ip}`, 20, 60 * 60 * 1000);
-    void this.sendRecovery(email).catch(() => undefined);
+    // Cloud Run can suspend work after the response. Keep SMTP inside the request,
+    // with the same minimum wait for unknown accounts and quick deliveries.
+    const delivery = this.sendRecovery(email).catch(() => undefined);
+    if (process.env.K_SERVICE) {
+      await Promise.all([delivery, new Promise((resolve) => setTimeout(resolve, 4000))]);
+    } else {
+      await delivery;
+    }
     return { message: 'If an account exists, recovery instructions will be sent.' };
   }
 
