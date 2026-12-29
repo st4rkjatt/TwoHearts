@@ -1,12 +1,20 @@
-import { deleteAccountPage, joinPage, privacyPage } from './legal-pages';
+import { CONTACT_EMAIL } from './contact';
+import { deleteAccountPage, joinPage, privacyPage, termsPage } from './legal-pages';
 
 describe('the pages the Play Store links to', () => {
+  it('show only the current support mailbox on every legal page', () => {
+    expect(CONTACT_EMAIL).toBe('support@feelmii.com');
+    for (const page of [privacyPage(), deleteAccountPage(), termsPage()]) {
+      const addresses = page.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi);
+      expect(new Set(addresses)).toEqual(new Set([CONTACT_EMAIL]));
+    }
+  });
+
   it('promise the same dates as the app', () => {
     for (const page of [privacyPage(), deleteAccountPage()]) {
       expect(page).toContain('24 hours');
       expect(page).toContain('7 days');
       expect(page).toContain('Delete account');
-      expect(page).toContain('support@feelmii.com');
       expect(page).not.toMatch(/\*\*|\n- |## |\[[a-z ]+\]/i);
     }
   });
