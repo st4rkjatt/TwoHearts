@@ -71,6 +71,8 @@ export class Couple {
 
 export const CoupleSchema = SchemaFactory.createForClass(Couple);
 CoupleSchema.index({ status: 1, userIds: 1 });
+/** For the numbers of the team. */
+CoupleSchema.index({ connectedAt: 1 }, { sparse: true });
 CoupleSchema.index(
   { userIds: 1 },
   {

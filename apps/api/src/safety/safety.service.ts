@@ -2,6 +2,7 @@ import { ForbiddenException, Inject, Injectable, NotFoundException } from '@nest
 
 import { AuthRateLimiter } from '../auth/auth-rate-limiter';
 import { AuthenticatedRequestUser } from '../auth/auth.types';
+import { mapPage, type PageQuery } from '../common/paging';
 import { CouplesService } from '../couples/couples.service';
 import { MESSAGES_REPOSITORY, MessagesRepository } from '../messages/messages.repository';
 import { UsersService } from '../users/users.service';
@@ -12,11 +13,11 @@ import {
   REPORTS_REPOSITORY,
   ReportsRepository,
   ReportStatus,
+  StoredReport,
 } from './reports.repository';
 
 const REPORTS_PER_DAY = 10;
 const DAY_MS = 24 * 60 * 60 * 1000;
-const REVIEW_PAGE = 100;
 
 @Injectable()
 export class SafetyService {
@@ -117,23 +118,65 @@ export class SafetyService {
     return found.flat();
   }
 
-  async reviewQueue(status?: ReportStatus) {
-    return this.reports.list(status, REVIEW_PAGE);
+  /** The text is a part of the name or email of either of the two. */
+  async reviewQueue({
+    text,
+    ...query
+  }: PageQuery & { status: ReportStatus; category?: ReportCategory }) {
+    const userIds = text ? await this.users.idsMatching(text) : undefined;
+    const page = await this.reports.search({ ...query, ...(userIds ? { userIds } : {}) });
+    return mapPage(page, (reports) => this.withNames(reports));
   }
 
-  async reviewStep(id: string, status: ReportStatus, note?: string) {
+  async reviewStep(id: string, status: ReportStatus, note?: string, by?: string) {
     const report = await this.reports.addStep(id, {
       at: new Date(),
       status,
       ...(note ? { note } : {}),
+      ...(by ? { by } : {}),
     });
     if (!report) throw new NotFoundException('Report not found');
-    return report;
+    return this.shown(report);
   }
 
   async reviewOne(id: string) {
     const report = await this.reports.findById(id);
     if (!report) throw new NotFoundException('Report not found');
-    return report;
+    return this.shown(report);
+  }
+
+  private async shown(report: StoredReport) {
+    const [[named], reportsAboutThem] = await Promise.all([
+      this.withNames([report]),
+      this.countAbout(report.reportedUserId),
+    ]);
+    return { ...named!, reportsAboutThem };
+  }
+
+  private async withNames<T extends { reporterUserId: string; reportedUserId: string }>(
+    reports: T[],
+  ) {
+    const names = await this.users.namesOf(
+      reports.flatMap(({ reporterUserId, reportedUserId }) => [reporterUserId, reportedUserId]),
+    );
+    const name = (id: string) => names.get(id) ?? 'Deleted account';
+    return reports.map((report) => ({
+      ...report,
+      reporterName: name(report.reporterUserId),
+      reportedName: name(report.reportedUserId),
+    }));
+  }
+
+  countAbout(reportedUserId: string): Promise<number> {
+    return this.reports.count({ reportedUserId });
+  }
+
+  async waiting() {
+    const [open, reviewing, urgent] = await Promise.all([
+      this.reports.count({ status: 'open' }),
+      this.reports.count({ status: 'reviewing' }),
+      this.reports.count({ status: 'open', urgent: true }),
+    ]);
+    return { open, reviewing, urgent };
   }
 }

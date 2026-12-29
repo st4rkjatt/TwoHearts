@@ -205,7 +205,7 @@ describe('Talk presence', () => {
 
   it('keeps the connection when the database is down', async () => {
     const t = await build();
-    jest.spyOn(t.users, 'updateById').mockRejectedValue(new Error('db down'));
+    jest.spyOn(t.users, 'seen').mockRejectedValue(new Error('db down'));
     await expect(t.open(t.aman.id)).resolves.toBeDefined();
   });
 

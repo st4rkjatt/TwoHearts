@@ -57,6 +57,12 @@ export class NotificationsController {
     };
   }
 
+  @Get('warnings')
+  @UseGuards(JwtAccessGuard)
+  async warnings(@CurrentUser() user: AuthenticatedRequestUser) {
+    return { success: true, data: { warnings: await this.notifications.unreadWarnings(user.id) } };
+  }
+
   @Patch(':id/read')
   @UseGuards(JwtAccessGuard)
   async markRead(@CurrentUser() user: AuthenticatedRequestUser, @Param('id') id: string) {

@@ -2,11 +2,9 @@ import {
   DEACTIVATE_WITHIN_HOURS,
   DELETE_WITHIN_DAYS,
 } from '../account-deletion/account-deletion.service';
+import { CONTACT_EMAIL } from './contact';
 import { PRIVACY_POLICY } from './privacy-policy';
 import { TERMS } from './terms';
-
-/** The same address as in the app's legal/PRIVACY_POLICY.md. */
-const CONTACT_EMAIL = 'triptrace.st4rk@gmail.com';
 
 const page = (title: string, body: string) => `<!doctype html>
 <html lang="en">
@@ -34,7 +32,8 @@ const DELETED = `<ul>
 <li>your moods, feelings, gifts, notifications and the link to your partner</li>
 <li>the messages, love notes, photos, voice notes, files and drawings you sent</li>
 <li>your phone's notification address and the public half of your chat key</li>
-<li>the list of people you blocked and the reports you sent</li>
+<li>the list of people you blocked, the reports you sent and your feedback</li>
+<li>our notes about you, and the IP addresses and phones we noted for your account</li>
 </ul>`;
 
 const escaped = (text: string) =>

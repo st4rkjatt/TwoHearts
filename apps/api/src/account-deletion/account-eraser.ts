@@ -25,10 +25,23 @@ export const COLLECTIONS = {
   pairMilestones: 'pair_milestones',
   doorHugs: 'door_hugs',
   dailyAnswers: 'daily_answers',
+  feedback: 'feedback',
+  signInPlaces: 'sign_in_places',
+  adminNotes: 'admin_notes',
   /** Not erased: it names nobody. */
   crashes: 'crash_reports',
+  /** Not erased: only how many people there were in an hour. */
+  activeHours: 'active_hours',
   /** Not erased: the short record that it was asked and done. */
   requests: 'accountDeletionRequests',
+  /** Not erased: the team's own accounts, and what they did, in which a person is only an id. */
+  adminAccounts: 'admin_accounts',
+  adminSessions: 'admin_sessions',
+  adminActivity: 'admin_activity',
+  adminDoor: 'admin_door',
+  /** Not erased: they name nobody of the app. */
+  adminAnnouncements: 'admin_announcements',
+  adminSettings: 'admin_settings',
 } as const;
 
 @Injectable()
@@ -97,6 +110,9 @@ export class AccountEraser {
       db.collection(COLLECTIONS.moodDays).deleteMany({ userId }),
       db.collection(COLLECTIONS.doorHugs).deleteMany({ coupleId: { $in: coupleIds } }),
       db.collection(COLLECTIONS.dailyAnswers).deleteMany({ userId }),
+      db.collection(COLLECTIONS.feedback).deleteMany({ userId }),
+      db.collection(COLLECTIONS.signInPlaces).deleteMany({ userId }),
+      db.collection(COLLECTIONS.adminNotes).deleteMany({ userId }),
       db.collection(COLLECTIONS.talkSessions).deleteMany({ coupleId: { $in: coupleIds } }),
       // The partner's inbox too: those lines say what this person sent.
       db

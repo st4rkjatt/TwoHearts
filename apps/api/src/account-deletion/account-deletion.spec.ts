@@ -105,6 +105,28 @@ describe('asking for an account to be deleted', () => {
     const { service } = build();
     expect(await service.askedByEmail('b@example.test')).toMatchObject({ userId: 'b' });
     await expect(service.askedByEmail('x@example.test')).rejects.toThrow('No account');
-    expect((await service.all()).map((request) => request.userId)).toEqual(['b']);
+    const { items, total } = await service.list({ show: 'waiting', total: true });
+    expect({ total, ids: items.map(({ userId }) => userId) }).toEqual({ total: 1, ids: ['b'] });
+  });
+
+  it('counts what waits with the nearest deadline, and finds by email, reason or id', async () => {
+    const { service } = build();
+    for (const id of ['a', 'b', 'c']) {
+      await service.ask(auth(id), id === 'c' ? 'Too SAD' : undefined);
+      jest.advanceTimersByTime(60 * 60 * 1000);
+    }
+    await service.switchOff('a');
+    expect(await service.waiting()).toEqual({
+      toSwitchOff: { count: 2, nextDeadline: '2026-12-26T11:00:00.000Z' },
+      toDelete: { count: 1, nextDeadline: '2027-01-01T10:00:00.000Z' },
+    });
+    const ids = async (show: 'waiting' | 'requested' | 'deactivated' | 'deleted', text?: string) =>
+      (await service.list({ show, ...(text ? { text } : {}) })).items.map(({ userId }) => userId);
+    expect(await ids('waiting')).toEqual(['a', 'b', 'c']);
+    expect(await ids('requested')).toEqual(['b', 'c']);
+    expect(await ids('deactivated')).toEqual(['a']);
+    expect(await ids('deleted')).toEqual([]);
+    expect(await ids('waiting', 'B@EXAMPLE')).toEqual(['b']);
+    expect(await ids('waiting', 'sad')).toEqual(['c']);
   });
 });

@@ -17,7 +17,7 @@ export class AccountDeletionRequest {
   @Prop({ type: String, maxlength: 500 })
   reason?: string;
 
-  @Prop({ type: String, required: true, enum: DELETION_STATUSES, index: true })
+  @Prop({ type: String, required: true, enum: DELETION_STATUSES })
   status!: DeletionStatus;
 
   @Prop({ type: Date, required: true })
@@ -38,3 +38,4 @@ export class AccountDeletionRequest {
 }
 
 export const AccountDeletionRequestSchema = SchemaFactory.createForClass(AccountDeletionRequest);
+AccountDeletionRequestSchema.index({ status: 1, _id: 1 });

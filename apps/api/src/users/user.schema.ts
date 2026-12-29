@@ -76,6 +76,16 @@ export class User {
   @Prop({ type: Date })
   switchedOffAt?: Date;
 
+  /** Set by the team after a report. Without an end it stays until somebody lifts it. */
+  @Prop({ type: Date })
+  suspendedAt?: Date;
+
+  @Prop({ type: Date })
+  suspendedUntil?: Date;
+
+  @Prop({ type: String, maxlength: 300 })
+  suspensionReason?: string;
+
   /** Which wording of the terms they agreed to, and when. Missing on accounts from before. */
   @Prop({ type: String, maxlength: 20 })
   termsVersion?: string;
@@ -99,3 +109,8 @@ export class User {
 export const UserSchema = SchemaFactory.createForClass(User);
 UserSchema.index({ email: 1 }, { unique: true });
 UserSchema.index({ firebaseUid: 1 }, { unique: true, sparse: true });
+// For the team's list of people: finding a name, who was there lately, and the few who cannot sign in.
+UserSchema.index({ displayName: 1 });
+UserSchema.index({ lastSeenAt: 1 });
+UserSchema.index({ suspendedAt: 1 }, { sparse: true });
+UserSchema.index({ switchedOffAt: 1 }, { sparse: true });

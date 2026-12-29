@@ -1,8 +1,9 @@
-import { BeforeApplicationShutdown, Injectable } from '@nestjs/common';
+import { BeforeApplicationShutdown, Injectable, Optional } from '@nestjs/common';
 import type { Server } from 'socket.io';
 
 import { CouplesService } from '../couples/couples.service';
 import { userRoom } from '../messages/socket-rooms';
+import { ActiveHours } from '../metrics/active-hours';
 import { UsersService } from '../users/users.service';
 
 export type TalkPresenceState = 'in_talk' | 'online' | 'offline';
@@ -27,6 +28,9 @@ type Leaving = { timer: ReturnType<typeof setTimeout>; at: Date };
 /** Told each time it is settled whether someone is in Talk; `at` is when they left it. */
 export type WhereaboutsWatcher = (userId: string, inTalk: boolean, at: Date) => Promise<void>;
 
+const isOnScreen = ({ data }: { data: { appInBackground?: boolean } }) =>
+  data.appInBackground !== true;
+
 @Injectable()
 export class TalkPresenceService implements BeforeApplicationShutdown {
   private server?: Server;
@@ -36,10 +40,23 @@ export class TalkPresenceService implements BeforeApplicationShutdown {
   constructor(
     private readonly couplesService: CouplesService,
     private readonly usersService: UsersService,
+    @Optional() private readonly hours?: ActiveHours,
   ) {}
 
   attach(server: Server): void {
     this.server = server;
+    this.hours?.askWhoIsHere(() => this.howManyAreHere());
+  }
+
+  /** Everybody whose app is on the screen right now, each once however many phones they have. */
+  private async howManyAreHere(): Promise<number> {
+    const here = (await this.server?.fetchSockets())?.filter(isOnScreen) ?? [];
+    return new Set(here.flatMap(({ data }) => data.userId ?? [])).size;
+  }
+
+  private async noteSeen(userId: string, at: Date): Promise<void> {
+    const before = await this.usersService.seen(userId, at);
+    this.hours?.seen(at, before);
   }
 
   /** A visit needs to know who is out of Talk (T5.8). */
@@ -74,7 +91,7 @@ export class TalkPresenceService implements BeforeApplicationShutdown {
   /** Of phones whose app is on the screen. An older app does not say, and counts as being there. */
   private async openSockets(userId: string) {
     const sockets = this.server ? await this.server.in(userRoom(userId)).fetchSockets() : [];
-    return sockets.filter((socket) => socket.data.appInBackground !== true);
+    return sockets.filter(isOnScreen);
   }
 
   /** The app went to the background or came back, or a canvas was opened or closed. */
@@ -104,7 +121,7 @@ export class TalkPresenceService implements BeforeApplicationShutdown {
 
   async connected(userId: string, rejoining = true): Promise<void> {
     // A crash leaves no goodbye. Every (re)connect renews the last known moment.
-    await this.usersService.updateById(userId, { lastSeenAt: new Date() });
+    await this.noteSeen(userId, new Date());
     // A quick return says nothing yet: the phone is about to rejoin Talk if it was there.
     if (rejoining && this.leaving.has(userId)) return;
     const left = this.leaving.get(userId);
@@ -127,7 +144,7 @@ export class TalkPresenceService implements BeforeApplicationShutdown {
     const left = this.leaving.get(userId);
     if (!left) return;
     const sockets = await this.openSockets(userId);
-    if (sockets.length === 0) await this.usersService.updateById(userId, { lastSeenAt: left.at });
+    if (sockets.length === 0) await this.noteSeen(userId, left.at);
     if (this.leaving.get(userId) === left) this.leaving.delete(userId);
     await this.announce(userId, left.at);
   }
@@ -138,7 +155,7 @@ export class TalkPresenceService implements BeforeApplicationShutdown {
     await Promise.allSettled(
       left.map(([userId, { timer, at }]) => {
         clearTimeout(timer);
-        return this.usersService.updateById(userId, { lastSeenAt: at });
+        return this.noteSeen(userId, at);
       }),
     );
   }

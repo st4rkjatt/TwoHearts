@@ -10,6 +10,8 @@ import { loadEnvironment } from '@twohearts/config';
 
 import { AppModule } from './app.module';
 import { ApiExceptionFilter } from './common/api-exception.filter';
+import { guardAgainstFloods } from './common/flood-guard';
+import { serverPulse } from './common/server-pulse';
 import { DatabaseStatusService } from './database/database.module';
 import { sanitizeLogContext } from './observability/safe-log';
 
@@ -21,6 +23,9 @@ async function bootstrap(): Promise<void> {
   // Google's front end stands before the server and adds the caller's address last. Without this everyone
   // seems to call from the same address, and the limit on trying partner codes would be shared by all.
   app.set('trust proxy', 1);
+  app.use(serverPulse.watch);
+  // Before everything else, so that a refused request costs next to nothing and fills no log.
+  guardAgainstFloods(app);
   const logger = new Logger('TwoHeartsApi');
 
   app.enableShutdownHooks();

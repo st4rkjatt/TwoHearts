@@ -6,13 +6,17 @@ interface AttemptState {
 }
 
 const PRUNE_THRESHOLD = 1024;
+const PRUNE_EVERY_MS = 10_000;
 
 @Injectable()
 export class AuthRateLimiter {
   private readonly attempts = new Map<string, AttemptState>();
+  private nextPruneAt = 0;
 
   private prune(now: number): void {
-    if (this.attempts.size < PRUNE_THRESHOLD) return;
+    // Not at every call: with many callers at once, going through all of them is the expensive part.
+    if (this.attempts.size < PRUNE_THRESHOLD || now < this.nextPruneAt) return;
+    this.nextPruneAt = now + PRUNE_EVERY_MS;
     for (const [key, state] of this.attempts) {
       if (state.expiresAt <= now) this.attempts.delete(key);
     }

@@ -15,6 +15,7 @@ import { MoodDaysModule } from './mood-days/mood-days.module';
 import { TalkModule } from './talk/talk.module';
 import { AccountDeletionModule } from './account-deletion/account-deletion.module';
 import { AdminModule } from './admin/admin.module';
+import { FeedbackModule } from './feedback/feedback.module';
 import { ExperimentsModule } from './experiments/experiments.module';
 import { LegalModule } from './legal/legal.module';
 import { SafetyModule } from './safety/safety.module';
@@ -37,6 +38,7 @@ import { SafetyModule } from './safety/safety.module';
     AccountDeletionModule,
     AdminModule,
     SafetyModule,
+    FeedbackModule,
     DiagnosticsModule,
     MetricsModule,
     ExperimentsModule,

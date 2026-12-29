@@ -1,7 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel, Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { isValidObjectId, Model, Schema as MongooseSchema } from 'mongoose';
+import { type FilterQuery, isValidObjectId, Model, Schema as MongooseSchema } from 'mongoose';
 import { randomUUID } from 'node:crypto';
+
+import {
+  cursorId,
+  olderThan,
+  PAGE,
+  type Page,
+  pageInMemory,
+  type PageQuery,
+  toPage,
+} from '../common/paging';
 
 export const REPORTS_REPOSITORY = Symbol('REPORTS_REPOSITORY');
 
@@ -27,14 +37,23 @@ export type ReportedMessage = {
   /** False for a sealed message: the server never saw its words and has them from the reporter. */
   confirmed: boolean;
 };
-export type ReportStep = { at: Date; status: ReportStatus; note?: string };
+/** Looked at before everything else. */
+export const URGENT_CATEGORIES: readonly ReportCategory[] = ['minor', 'threat'];
+const OTHER_CATEGORIES = REPORT_CATEGORIES.filter((one) => !URGENT_CATEGORIES.includes(one));
+export type ReportStep = {
+  at: Date;
+  status: ReportStatus;
+  note?: string;
+  /** Who of the team; missing on the first step and on older ones. */
+  by?: string;
+};
 
 const ReportedMessageSchema = new MongooseSchema<ReportedMessage>(
   { messageId: String, senderUserId: String, sentAt: Date, text: String, confirmed: Boolean },
   { _id: false },
 );
 const ReportStepSchema = new MongooseSchema<ReportStep>(
-  { at: Date, status: String, note: String },
+  { at: Date, status: String, note: String, by: String },
   { _id: false },
 );
 
@@ -54,7 +73,8 @@ export class SafetyReport {
 }
 export const SafetyReportSchema = SchemaFactory.createForClass(SafetyReport);
 SafetyReportSchema.index({ reporterUserId: 1, clientReportId: 1 }, { unique: true });
-SafetyReportSchema.index({ status: 1, createdAt: 1 });
+SafetyReportSchema.index({ status: 1, category: 1, _id: 1 });
+SafetyReportSchema.index({ status: 1, _id: -1 });
 
 export type StoredReport = {
   id: string;
@@ -69,12 +89,33 @@ export type StoredReport = {
   history: ReportStep[];
   createdAt: Date;
 };
+export type ReportCount = { status?: ReportStatus; urgent?: boolean; reportedUserId?: string };
+const isUrgent = (category: ReportCategory) => URGENT_CATEGORIES.includes(category);
 export type CreateReport = Omit<StoredReport, 'id' | 'status' | 'history'>;
+
+/** Without the words and messages: those only when one report is opened. */
+export type ListedReport = Omit<StoredReport, 'details' | 'messages' | 'history' | 'coupleId'> & {
+  messageCount: number;
+  hasDetails: boolean;
+};
+export interface ReportSearch extends Omit<PageQuery, 'text'> {
+  status: ReportStatus;
+  category?: ReportCategory;
+  /** From or about one of these people. */
+  userIds?: string[];
+}
+/** Nobody waits for these any more. */
+const isClosed = (status: ReportStatus) => status === 'resolved' || status === 'dismissed';
 
 export interface ReportsRepository {
   create(input: CreateReport): Promise<{ report: StoredReport; created: boolean }>;
-  /** Oldest first: whoever waited longest is looked at first. */
-  list(status: ReportStatus | undefined, limit: number): Promise<StoredReport[]>;
+  /** How many wait, or are about one person. */
+  count(what: ReportCount): Promise<number>;
+  /**
+   * What waits: the urgent ones, then the others; each oldest first, so that whoever waited longest is
+   * looked at first. What is closed: the newest first.
+   */
+  search(query: ReportSearch): Promise<Page<ListedReport>>;
   findById(id: string): Promise<StoredReport | undefined>;
   addStep(id: string, step: ReportStep): Promise<StoredReport | undefined>;
 }
@@ -99,11 +140,37 @@ export class InMemoryReportsRepository implements ReportsRepository {
     this.reports.set(report.id, report);
     return { report, created: true };
   }
-  async list(status: ReportStatus | undefined, limit: number) {
-    return [...this.reports.values()]
-      .filter((report) => !status || report.status === status)
-      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
-      .slice(0, limit);
+  async search({ status, category, userIds, ...page }: ReportSearch) {
+    const found = [...this.reports.values()].filter(
+      (report) =>
+        report.status === status &&
+        (!category || report.category === category) &&
+        (!userIds ||
+          [report.reporterUserId, report.reportedUserId].some((id) => userIds.includes(id))),
+    );
+    const inOrder = isClosed(status)
+      ? found.reverse()
+      : [
+          ...found.filter((report) => isUrgent(report.category)),
+          ...found.filter((report) => !isUrgent(report.category)),
+        ];
+    return pageInMemory<ListedReport>(
+      inOrder.map(({ details, messages, history, coupleId, ...report }) => {
+        void history;
+        void coupleId;
+        return { ...report, messageCount: messages.length, hasDetails: Boolean(details) };
+      }),
+      page,
+      ({ id }) => id,
+    );
+  }
+  async count({ status, urgent, reportedUserId }: ReportCount) {
+    return [...this.reports.values()].filter(
+      (report) =>
+        (!status || report.status === status) &&
+        (!urgent || isUrgent(report.category)) &&
+        (!reportedUserId || report.reportedUserId === reportedUserId),
+    ).length;
   }
   async findById(id: string) {
     return this.reports.get(id);
@@ -162,14 +229,69 @@ export class MongoReportsRepository implements ReportsRepository {
       return { report, created: false };
     }
   }
-  async list(status: ReportStatus | undefined, limit: number) {
+  async search({ status, category, userIds, before, total }: ReportSearch) {
+    const wanted: FilterQuery<SafetyReport> = {
+      status,
+      ...(category ? { category } : {}),
+      ...(userIds
+        ? { $or: [{ reporterUserId: { $in: userIds } }, { reportedUserId: { $in: userIds } }] }
+        : {}),
+    };
+    const [rows, count] = await Promise.all([
+      isClosed(status)
+        ? this.rows(olderThan(wanted, before), -1, PAGE + 1)
+        : this.waitingRows(wanted, category, before),
+      total ? this.model.countDocuments(wanted).exec() : undefined,
+    ]);
+    const inFirstPart = (row: ListedReport) => !isClosed(status) && isUrgent(row.category);
+    return toPage(rows, (row) => (inFirstPart(row) ? `urgent-${row.id}` : row.id), count);
+  }
+
+  /** Two lists after each other. The cursor says in which of them the page before ended. */
+  private async waitingRows(
+    wanted: FilterQuery<SafetyReport>,
+    category?: ReportCategory,
+    before = '',
+  ): Promise<ListedReport[]> {
+    const inUrgent = !before || before.startsWith('urgent-');
+    const id = before.replace('urgent-', '');
+    const after = id ? { _id: { $gt: cursorId(id) } } : {};
+    if (category) return this.rows({ $and: [wanted, after] }, 1, PAGE + 1);
+    const of = (categories: readonly ReportCategory[], from: object, size: number) =>
+      this.rows({ $and: [wanted, { category: { $in: categories } }, from] }, 1, size);
+    const urgent = inUrgent ? await of(URGENT_CATEGORIES, after, PAGE + 1) : [];
+    // A limit of 0 would mean all of them.
+    if (urgent.length > PAGE) return urgent;
+    const others = await of(OTHER_CATEGORIES, inUrgent ? {} : after, PAGE + 1 - urgent.length);
+    return [...urgent, ...others];
+  }
+
+  private async rows(wanted: FilterQuery<SafetyReport>, order: 1 | -1, limit: number) {
     const values = await this.model
-      .find(status ? { status } : {})
-      .sort({ createdAt: 1 })
+      .find(wanted, {
+        reporterUserId: 1,
+        reportedUserId: 1,
+        clientReportId: 1,
+        category: 1,
+        status: 1,
+        createdAt: 1,
+        messageCount: { $size: { $ifNull: ['$messages', []] } },
+        hasDetails: { $gt: [{ $strLenCP: { $ifNull: ['$details', ''] } }, 0] },
+      })
+      .sort({ _id: order })
       .limit(limit)
-      .lean()
+      .lean<Array<Omit<ListedReport, 'id'> & { _id: unknown }>>()
       .exec();
-    return values.map(toStored);
+    return values.map(({ _id, ...row }): ListedReport => ({ ...row, id: String(_id) }));
+  }
+  count({ status, urgent, reportedUserId }: ReportCount) {
+    return this.model
+      .countDocuments({
+        ...(status ? { status } : {}),
+        ...(urgent ? { category: { $in: URGENT_CATEGORIES } } : {}),
+        ...(reportedUserId ? { reportedUserId } : {}),
+      })
+      .exec();
   }
   async findById(id: string) {
     if (!isValidObjectId(id)) return undefined;

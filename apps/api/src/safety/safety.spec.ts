@@ -140,13 +140,21 @@ describe('reporting', () => {
         ],
       });
     expect((await send()).reportId).toBe((await send()).reportId);
-    const queue = await t.safety.reviewQueue('open');
+    const { items: queue } = await t.safety.reviewQueue({ status: 'open' });
     expect(queue).toHaveLength(1);
-    expect(queue[0]!.messages).toMatchObject([
+    expect(queue[0]).toMatchObject({
+      reporterName: 'Priya',
+      reportedName: 'Aarav',
+      messageCount: 2,
+    });
+    // The list says how many there are; the words come only with one report.
+    expect(JSON.stringify(queue)).not.toContain('plain words');
+    const opened = await t.safety.reviewOne(queue[0]!.id);
+    expect(opened.messages).toMatchObject([
       { text: 'plain words', confirmed: true },
       { text: 'what the phone could read', confirmed: false },
     ]);
-    expect(JSON.stringify(queue)).not.toContain('nobody chose');
+    expect(JSON.stringify(opened)).not.toContain('nobody chose');
     // Reporting is not blocking.
     expect((await t.couples.getMyCouple(t.priya))?.status).toBe('connected');
   });
@@ -162,7 +170,29 @@ describe('reporting', () => {
     const done = await t.safety.reviewOne(reportId);
     expect(done.status).toBe('resolved');
     expect(done.history.map(({ status }) => status)).toEqual(['open', 'reviewing', 'resolved']);
-    expect(await t.safety.reviewQueue('open')).toEqual([]);
+    expect((await t.safety.reviewQueue({ status: 'open' })).items).toEqual([]);
     await expect(t.safety.reviewStep('nothing', 'resolved')).rejects.toThrow('not found');
+  });
+
+  it('puts a child or a threat before everything that waited longer', async () => {
+    const t = await build();
+    await t.pair();
+    const about = { userId: t.aarav.id };
+    for (const [i, category] of (['spam', 'other', 'threat', 'minor'] as const).entries()) {
+      await t.safety.report(t.priya, {
+        ...about,
+        category,
+        clientReportId: `synthetic-order-0000${i}`,
+      });
+    }
+    const kinds = async (query: object = {}) =>
+      (await t.safety.reviewQueue({ status: 'open', ...query })).items.map((one) => one.category);
+    expect(await kinds()).toEqual(['threat', 'minor', 'spam', 'other']);
+    expect(await kinds({ category: 'spam' })).toEqual(['spam']);
+    expect(await kinds({ text: 'aarav@' })).toHaveLength(4);
+    expect(await kinds({ text: 'PRIYA' })).toHaveLength(4);
+    expect(await kinds({ text: 'stranger' })).toEqual([]);
+    expect(await t.safety.waiting()).toEqual({ open: 4, reviewing: 0, urgent: 2 });
+    expect(await t.safety.countAbout(t.aarav.id)).toBe(4);
   });
 });

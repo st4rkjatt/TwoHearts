@@ -2,19 +2,27 @@ import { ConflictException, Inject, Injectable, NotFoundException } from '@nestj
 
 import type { AuthenticatedRequestUser } from '../auth/auth.types';
 import { ACCESS_TOKEN_SECONDS } from '../auth/auth.service';
+import { mapPage, type PageQuery } from '../common/paging';
 import { MessagesGateway } from '../messages/messages.gateway';
 import { UsersService } from '../users/users.service';
 import {
   ACCOUNT_DELETION_REPOSITORY,
   type AccountDeletionRepository,
 } from './account-deletion.repository';
-import type { AccountDeletionRequest, DeletionStatus } from './account-deletion.schema';
+import {
+  type AccountDeletionRequest,
+  DELETION_STATUSES,
+  type DeletionStatus,
+} from './account-deletion.schema';
 import { AccountEraser } from './account-eraser';
 
 /** The privacy policy and the app say the same. */
 export const DEACTIVATE_WITHIN_HOURS = 24;
 export const DELETE_WITHIN_DAYS = 7;
 const HOUR_MS = 60 * 60 * 1000;
+
+export const DELETION_VIEWS = ['waiting', ...DELETION_STATUSES] as const;
+export type DeletionView = (typeof DELETION_VIEWS)[number];
 
 export type PublicDeletionRequest = {
   status: DeletionStatus;
@@ -60,8 +68,34 @@ export class AccountDeletionService {
     return toAdmin(await this.add(user.id, user.email));
   }
 
-  async all(): Promise<AdminDeletionRequest[]> {
-    return (await this.requests.all()).map(toAdmin);
+  async of(userId: string): Promise<AdminDeletionRequest | undefined> {
+    const found = await this.requests.find(userId);
+    return found ? toAdmin(found) : undefined;
+  }
+
+  /** Who waits, the longest first; or what is done, the newest first. */
+  async list({ show, ...query }: PageQuery & { show: DeletionView }) {
+    const page = await this.requests.search({
+      ...query,
+      statuses: show === 'waiting' ? ['requested', 'deactivated'] : [show],
+      newestFirst: show === 'deleted',
+    });
+    return mapPage(page, (requests) => requests.map(toAdmin));
+  }
+
+  async waiting() {
+    const [asked, off] = await Promise.all([
+      this.requests.waiting('requested'),
+      this.requests.waiting('deactivated'),
+    ]);
+    const due = (count: number, next?: Date) => ({
+      count,
+      ...(next ? { nextDeadline: next.toISOString() } : {}),
+    });
+    return {
+      toSwitchOff: due(asked.count, asked.first?.deactivateBy),
+      toDelete: due(off.count, off.first?.deleteBy),
+    };
   }
 
   /** Signed out everywhere and unable to come back. Nothing is erased yet. */

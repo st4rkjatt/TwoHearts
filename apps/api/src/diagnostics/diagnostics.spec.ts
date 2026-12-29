@@ -24,13 +24,29 @@ it('takes out everything that could name a person or open a door', () => {
 it('keeps nothing while it is off, and one entry with a count when it is on', async () => {
   const service = new CrashReportsService(new InMemoryCrashStore(), new AuthRateLimiter());
   expect(await service.add(crash, '10.0.0.1')).toEqual({ kept: false });
-  expect(await service.list()).toEqual([]);
+  expect(await service.list({})).toEqual({ on: false, versions: [], items: [] });
   process.env.CRASH_REPORTS = 'on';
   await service.add(crash, '10.0.0.1');
   await service.add(crash, '10.0.0.2');
-  const kept = await service.list();
-  expect(kept).toMatchObject([{ count: 2, name: 'TypeError' }]);
-  expect(JSON.stringify(kept)).not.toMatch(/priya|10\.0\.0|api\.example/);
+  const { items } = await service.list({});
+  expect(items).toMatchObject([{ count: 2, name: 'TypeError' }]);
+  const kept = await service.one(items[0]!.fingerprint);
+  expect(kept.message).toContain('Cannot read property');
+  expect(JSON.stringify([items, kept])).not.toMatch(/priya|10\.0\.0|api\.example/);
   for (let i = 0; i < 19; i += 1) await service.add(crash, '10.0.0.1');
   await expect(service.add(crash, '10.0.0.1')).rejects.toThrow('Too many');
+});
+
+it('filters by where it was, by version and by words, the newest version first', async () => {
+  process.env.CRASH_REPORTS = 'on';
+  const service = new CrashReportsService(new InMemoryCrashStore(), new AuthRateLimiter());
+  for (const appVersion of ['1.9.0', '1.10.0']) await service.add({ ...crash, appVersion });
+  await service.add({ ...crash, source: 'unity', name: 'NullReference', stack: 'at Room.Hug' });
+  const names = async (query: object) => (await service.list(query)).items.length;
+  expect((await service.list({})).versions).toEqual(['1.10.0', '1.9.0', '1.4.0+21']);
+  expect(await names({ source: 'unity' })).toBe(1);
+  expect(await names({ appVersion: '1.9.0' })).toBe(1);
+  expect(await names({ text: 'room.hug' })).toBe(1);
+  expect(await names({ text: 'room.hug', source: 'js' })).toBe(0);
+  await expect(service.one('0'.repeat(64))).rejects.toThrow('gone');
 });

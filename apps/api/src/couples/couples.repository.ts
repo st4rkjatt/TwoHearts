@@ -3,6 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { randomUUID } from 'node:crypto';
 
+import { byDay, countByDay, type DayCount, perIndiaDay } from '../common/india-days';
 import {
   Couple,
   CoupleDocument,
@@ -120,6 +121,13 @@ function toStoredCouple(value: CoupleDocument | Record<string, unknown>): Stored
 }
 
 export interface CouplesRepository {
+  /** The connected couples of these people. */
+  connectedAmong(userIds: string[]): Promise<StoredCouple[]>;
+  /** Who of these is connected now or was before. */
+  everConnectedAmong(userIds: string[]): Promise<Set<string>>;
+  countConnected(): Promise<number>;
+  /** How many couples connected on each day in India since then, also those that ended since. */
+  connectedByDay(from: Date): Promise<Map<string, number>>;
   findById(id: string): Promise<StoredCouple | undefined>;
   findActiveByUserId(userId: string): Promise<StoredCouple | undefined>;
   findByPairingCodeHash(pairingCodeHash: string): Promise<StoredCouple | undefined>;
@@ -168,6 +176,33 @@ export interface CouplesRepository {
 @Injectable()
 export class InMemoryCouplesRepository implements CouplesRepository {
   private readonly couples = new Map<string, StoredCouple>();
+
+  async connectedAmong(userIds: string[]): Promise<StoredCouple[]> {
+    return [...this.couples.values()].filter(
+      ({ status, userIds: two }) =>
+        status === 'connected' && two.some((id) => userIds.includes(id)),
+    );
+  }
+
+  async everConnectedAmong(userIds: string[]): Promise<Set<string>> {
+    return new Set(
+      [...this.couples.values()]
+        .filter(({ connectedAt }) => connectedAt)
+        .flatMap(({ userIds: two }) => two.filter((id) => userIds.includes(id))),
+    );
+  }
+
+  async countConnected(): Promise<number> {
+    return [...this.couples.values()].filter(({ status }) => status === 'connected').length;
+  }
+
+  async connectedByDay(from: Date): Promise<Map<string, number>> {
+    return countByDay(
+      [...this.couples.values()].flatMap(({ connectedAt }) =>
+        connectedAt && connectedAt >= from ? [connectedAt] : [],
+      ),
+    );
+  }
 
   async findById(id: string): Promise<StoredCouple | undefined> {
     return this.couples.get(id);
@@ -479,6 +514,38 @@ export class MongoCouplesRepository implements CouplesRepository {
 
   private selectPrivateFields(query: ReturnType<Model<Couple>['findOne']>) {
     return query.select(PRIVATE_SELECT).lean().exec();
+  }
+
+  async connectedAmong(userIds: string[]): Promise<StoredCouple[]> {
+    const values = await this.model
+      .find({ status: 'connected', userIds: { $in: userIds } })
+      .lean()
+      .exec();
+    return values.map(toStoredCouple);
+  }
+
+  async everConnectedAmong(userIds: string[]): Promise<Set<string>> {
+    const values = await this.model
+      .find({ userIds: { $in: userIds }, connectedAt: { $exists: true } })
+      .select('userIds')
+      .lean()
+      .exec();
+    return new Set(values.flatMap(({ userIds: two }) => two.map(String)));
+  }
+
+  countConnected(): Promise<number> {
+    return this.model.countDocuments({ status: 'connected' }).exec();
+  }
+
+  async connectedByDay(from: Date): Promise<Map<string, number>> {
+    return byDay(
+      await this.model
+        .aggregate<DayCount>([
+          { $match: { connectedAt: { $gte: from } } },
+          perIndiaDay('$connectedAt'),
+        ])
+        .exec(),
+    );
   }
 
   async findById(id: string): Promise<StoredCouple | undefined> {

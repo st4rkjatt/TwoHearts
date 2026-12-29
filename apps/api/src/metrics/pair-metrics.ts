@@ -1,18 +1,17 @@
-import {
-  Controller,
-  Get,
-  Global,
-  Header,
-  Inject,
-  Injectable,
-  Module,
-  UseGuards,
-} from '@nestjs/common';
+import { Controller, Get, Global, Inject, Injectable, Module } from '@nestjs/common';
 import { InjectModel, MongooseModule, Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 
-import { AdminGuard } from '../admin/admin.guard';
-import { AuthRateLimiter } from '../auth/auth-rate-limiter';
+import { AdminOnly } from '../admin/admin.guard';
+import {
+  ACTIVE_HOURS,
+  ActiveHour,
+  ActiveHours,
+  ActiveHoursController,
+  ActiveHourSchema,
+  InMemoryActiveHours,
+  MongoActiveHours,
+} from './active-hours';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -189,7 +188,11 @@ export class PairMetrics {
   private readonly settled = new Set<string>();
 
   private run(work: () => Promise<void>): void {
-    if (process.env.PRODUCT_METRICS === 'on') void work().catch(() => undefined);
+    if (this.isOn) void work().catch(() => undefined);
+  }
+
+  get isOn(): boolean {
+    return process.env.PRODUCT_METRICS === 'on';
   }
 
   invited(coupleId: string, inviterId: string, now = new Date()): void {
@@ -239,13 +242,12 @@ export class PairMetrics {
 }
 
 @Controller('admin/metrics')
-@UseGuards(AdminGuard)
+@AdminOnly('metrics')
 export class PairMetricsController {
   constructor(private readonly metrics: PairMetrics) {}
   @Get()
-  @Header('Cache-Control', 'no-store')
   async report() {
-    return { success: true, data: await this.metrics.report() };
+    return { success: true, data: { on: this.metrics.isOn, ...(await this.metrics.report()) } };
   }
 }
 
@@ -256,18 +258,21 @@ const withMongo = Boolean(process.env.MONGO_URI);
   imports: withMongo
     ? [
         MongooseModule.forFeature(
-          [{ name: PairMilestones.name, schema: PairMilestonesSchema }],
+          [
+            { name: PairMilestones.name, schema: PairMilestonesSchema },
+            { name: ActiveHour.name, schema: ActiveHourSchema },
+          ],
           'DATABASE_CONNECTION',
         ),
       ]
     : [],
-  controllers: [PairMetricsController],
+  controllers: [PairMetricsController, ActiveHoursController],
   providers: [
     { provide: PAIRS, useClass: withMongo ? MongoPairStore : InMemoryPairStore },
     PairMetrics,
-    AdminGuard,
-    AuthRateLimiter,
+    { provide: ACTIVE_HOURS, useClass: withMongo ? MongoActiveHours : InMemoryActiveHours },
+    ActiveHours,
   ],
-  exports: [PairMetrics],
+  exports: [PairMetrics, ActiveHours],
 })
 export class MetricsModule {}

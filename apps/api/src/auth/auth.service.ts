@@ -1,22 +1,28 @@
 import {
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Inject,
   Injectable,
+  Optional,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
+import { APPEAL, isSuspended, suspensionMessage } from '../users/suspension';
 import { SignupDto } from '../users/users.dto';
 import { StoredUser, USERS_REPOSITORY, UsersRepository } from '../users/users.repository';
 import { PublicUser, UsersService } from '../users/users.service';
 import { AuthTokenPayload, TokenKind } from './auth.types';
+import { type Caller, networkOf } from './caller';
 import { FirebaseGoogleIdentity } from './firebase-google-identity';
 import { AuthRateLimiter } from './auth-rate-limiter';
 import { hashPassword, verifyPassword } from './passwords';
 import { RECOVERY_NOTIFIER, RecoveryNotifier, RESET_MINUTES } from './recovery-notifier';
+import { SignInPlaces } from './sign-in-places';
 import { LoginDto, ResetPasswordDto } from '../users/users.dto';
 
 export interface AuthTokens {
@@ -32,6 +38,11 @@ export interface AuthResult extends AuthTokens {
 export const ACCESS_TOKEN_SECONDS = 900;
 const REFRESH_TOKEN_SECONDS = 60 * 60 * 24 * 30;
 const RESET_TOKEN_MS = RESET_MINUTES * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+/** High, because a mobile network has one address for thousands of phones. It stops a program, not people. */
+const JOINS_PER_ADDRESS = 60;
+const SIGN_INS_PER_ADDRESS = 120;
+const JOINS_PER_PHONE = 3;
 /** Told when every session of a person ends at once: a new password was set. */
 export type SessionsEndedListener = (userId: string) => unknown;
 
@@ -51,16 +62,47 @@ export class AuthService {
     @Inject(RECOVERY_NOTIFIER) private readonly recoveryNotifier: RecoveryNotifier,
     private readonly rateLimiter: AuthRateLimiter,
     private readonly googleIdentity: FirebaseGoogleIdentity = new FirebaseGoogleIdentity(),
+    @Optional() private readonly places?: SignInPlaces,
   ) {}
 
   private readonly sessionsEnded: SessionsEndedListener[] = [];
+
+  /** Whether a forgotten password can be answered with a letter at all. */
+  get sendsLetters(): boolean {
+    return this.recoveryNotifier.ready;
+  }
 
   onSessionsEnded(listener: SessionsEndedListener): void {
     this.sessionsEnded.push(listener);
   }
 
-  async signup(input: SignupDto): Promise<AuthResult> {
+  private limitAddress(what: string, { ip }: Caller, most: number): void {
+    if (ip) this.rateLimiter.check(`${what}:${networkOf(ip)}`, most, HOUR_MS);
+  }
+
+  /** Before a new account: not too many from one place, and none next to a suspended one. */
+  private async mayJoin(caller: Caller): Promise<void> {
+    this.limitAddress('signup-ip', caller, JOINS_PER_ADDRESS);
+    if (!this.places) return;
+    const { people, joinedToday } = await this.places.onPhone(caller.phone);
+    if (joinedToday >= JOINS_PER_PHONE) {
+      throw new HttpException(
+        'Too many new accounts were made on this phone today. Please try again tomorrow.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    if (people.length === 0) return;
+    const keptOut = await this.repository.search({ ids: people, state: 'kept-out' }, new Date());
+    if (keptOut.items.length > 0) {
+      throw new ForbiddenException(
+        `An account on this phone is suspended or banned, so no new account can be made here. ${APPEAL}`,
+      );
+    }
+  }
+
+  async signup(input: SignupDto, caller: Caller = {}): Promise<AuthResult> {
     this.rateLimiter.check(`signup:${input.email}`, 3, 15 * 60 * 1000);
+    await this.mayJoin(caller);
     const user = await this.usersService.create({
       email: input.email,
       passwordHash: await hashPassword(input.password),
@@ -71,29 +113,42 @@ export class AuthService {
         ? { termsVersion: input.acceptedTerms, termsAcceptedAt: new Date() }
         : {}),
     });
+    await this.places?.note(user.id, caller, 'joined');
     return this.issueTokens(user);
   }
 
-  async login(input: LoginDto): Promise<AuthResult> {
+  async login(input: LoginDto, caller: Caller = {}): Promise<AuthResult> {
+    this.limitAddress('login-ip', caller, SIGN_INS_PER_ADDRESS);
     this.rateLimiter.check(`login:${input.email}`, 5, 15 * 60 * 1000);
     const user = await this.usersService.findByEmail(input.email);
     if (!(await verifyPassword(input.password, user?.passwordHash)) || !user) {
       throw new UnauthorizedException('Invalid email or password');
     }
-    return this.issueTokens(user);
+    return this.signedIn(user, caller);
   }
 
-  async googleLogin(idToken: string, password?: string): Promise<AuthResult> {
+  private async signedIn(
+    user: StoredUser,
+    caller: Caller,
+    googleProfile?: { profilePhotoUrl?: string },
+  ): Promise<AuthResult> {
+    const result = await this.issueTokens(user, googleProfile);
+    await this.places?.note(user.id, caller, 'signed-in');
+    return result;
+  }
+
+  async googleLogin(idToken: string, password?: string, caller: Caller = {}): Promise<AuthResult> {
+    this.limitAddress('login-ip', caller, SIGN_INS_PER_ADDRESS);
     const identity = await this.googleIdentity.verify(idToken);
     const googleProfile = { profilePhotoUrl: identity.photoUrl };
     const existingIdentity = await this.repository.findByFirebaseUid(identity.uid);
-    if (existingIdentity) return this.issueTokens(existingIdentity, googleProfile);
+    if (existingIdentity) return this.signedIn(existingIdentity, caller, googleProfile);
 
     const email = this.usersService.normalizeEmail(identity.email);
     const existingAccount = await this.usersService.findByEmail(email);
     if (existingAccount) {
       if (existingAccount.firebaseUid === identity.uid)
-        return this.issueTokens(existingAccount, googleProfile);
+        return this.signedIn(existingAccount, caller, googleProfile);
       if (existingAccount.firebaseUid || !existingAccount.passwordHash) {
         throw new UnauthorizedException('This Google account could not be connected.');
       }
@@ -108,9 +163,10 @@ export class AuthService {
         existingAccount.passwordHash,
       );
       if (!linked) throw new UnauthorizedException('This Google account could not be connected.');
-      return this.issueTokens(linked, googleProfile);
+      return this.signedIn(linked, caller, googleProfile);
     }
 
+    await this.mayJoin(caller);
     let user: StoredUser;
     try {
       user = await this.usersService.create({
@@ -122,13 +178,14 @@ export class AuthService {
     } catch (error) {
       if (!(error instanceof ConflictException)) throw error;
       const concurrent = await this.repository.findByFirebaseUid(identity.uid);
-      if (concurrent) return this.issueTokens(concurrent, googleProfile);
+      if (concurrent) return this.signedIn(concurrent, caller, googleProfile);
       throw new ConflictException('Enter your Feelmii password to connect Google.');
     }
+    await this.places?.note(user.id, caller, 'joined');
     return this.issueTokens(user, googleProfile);
   }
 
-  async refresh(refreshToken: string): Promise<AuthTokens> {
+  async refresh(refreshToken: string, caller: Caller = {}): Promise<AuthTokens> {
     let payload: AuthTokenPayload;
     try {
       payload = await this.jwtService.verifyAsync<AuthTokenPayload>(refreshToken);
@@ -146,7 +203,9 @@ export class AuthService {
     ) {
       throw new UnauthorizedException('Refresh token has been revoked');
     }
-    return this.issueTokens(user);
+    const tokens = await this.issueTokens(user);
+    await this.places?.note(user.id, caller, 'still-there');
+    return tokens;
   }
 
   /** The same answer, as fast, whether or not the address has an account. */
@@ -196,6 +255,7 @@ export class AuthService {
         'This account is switched off because its deletion was asked for.',
       );
     }
+    if (isSuspended(user, new Date())) throw new ForbiddenException(suspensionMessage(user));
     const [accessToken, refreshToken] = await Promise.all([
       this.sign(user, 'access', ACCESS_TOKEN_SECONDS),
       this.sign(user, 'refresh', REFRESH_TOKEN_SECONDS),

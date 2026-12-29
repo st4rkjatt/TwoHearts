@@ -41,6 +41,6 @@ const withMongo = Boolean(process.env.MONGO_URI);
     AccountEraser,
     AccountDeletionService,
   ],
-  exports: [AccountDeletionService],
+  exports: [AccountDeletionService, AccountEraser],
 })
 export class AccountDeletionModule {}

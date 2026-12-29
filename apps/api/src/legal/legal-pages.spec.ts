@@ -6,9 +6,27 @@ describe('the pages the Play Store links to', () => {
       expect(page).toContain('24 hours');
       expect(page).toContain('7 days');
       expect(page).toContain('Delete account');
-      expect(page).toContain('triptrace.st4rk@gmail.com');
+      expect(page).toContain('support@feelmii.com');
       expect(page).not.toMatch(/\*\*|\n- |## |\[[a-z ]+\]/i);
     }
+  });
+});
+
+describe('the privacy policy', () => {
+  // SIGN_IN_PLACES, PRODUCT_METRICS and the pages of the team wait for these words.
+  it.each([
+    'Where you use the app from',
+    'your IP address, the make and model of your phone',
+    '90 days after you last used the app from that phone and network',
+    'Feedback',
+    'Messages from our team',
+    'Notes of our team',
+    'Counts about new pairs',
+    'how many people had the app open in each hour',
+    'Their pages do not show your chat, moods, drawings, age or city',
+    'our notes about you',
+  ])('says: %s', (words) => {
+    expect(privacyPage()).toContain(words);
   });
 });
 

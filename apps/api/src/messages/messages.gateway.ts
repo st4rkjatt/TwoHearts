@@ -410,6 +410,11 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
   }
 
   /** Closes every connection of one person. */
+  /** Phones connected to this server right now. */
+  get connections(): number {
+    return this.server?.engine?.clientsCount ?? 0;
+  }
+
   disconnectUser(userId: string): void {
     this.server?.in(userRoom(userId)).disconnectSockets(true);
   }

@@ -1,46 +1,60 @@
 import {
+  applyDecorators,
   CanActivate,
+  createParamDecorator,
   ExecutionContext,
-  HttpException,
-  HttpStatus,
+  ForbiddenException,
   Injectable,
-  NotFoundException,
+  SetMetadata,
   UnauthorizedException,
+  UseGuards,
 } from '@nestjs/common';
-import type { Request } from 'express';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { Reflector } from '@nestjs/core';
+import type { Request, Response } from 'express';
 
-import { AuthRateLimiter } from '../auth/auth-rate-limiter';
+import { AdminDoor } from './admin-door';
+import { AdminAuthService, type CurrentAdminUser } from './admin-auth.service';
+import { may, type AdminPermission } from './admin-roles';
 
-export const ADMIN_SECRET_MIN = 24;
-const WRONG_TRIES = 10;
-const WRONG_TRIES_WINDOW_MS = 15 * 60 * 1000;
+const NEEDS = 'admin:needs';
+type AdminRequest = Request & { admin?: CurrentAdminUser };
 
-const digest = (text: string) => createHash('sha256').update(text).digest();
+export const bearerOf = (request: Request): string =>
+  /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1] ?? '';
 
-/**
- * Only for the owner's own admin app. Without an ADMIN_SECRET of at least 24 characters these
- * addresses do not exist at all.
- */
 @Injectable()
 export class AdminGuard implements CanActivate {
-  constructor(private readonly limiter: AuthRateLimiter) {}
+  constructor(
+    private readonly reflector: Reflector,
+    private readonly admins: AdminAuthService,
+    private readonly door: AdminDoor,
+  ) {}
 
-  canActivate(context: ExecutionContext): boolean {
-    const secret = process.env.ADMIN_SECRET ?? '';
-    if (secret.length < ADMIN_SECRET_MIN) throw new NotFoundException();
-
-    const request = context.switchToHttp().getRequest<Request>();
-    const wrongTries = `admin:${request.ip}`;
-    if (this.limiter.remaining(wrongTries, WRONG_TRIES) === 0) {
-      throw new HttpException(
-        'Too many attempts. Please try again later.',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const http = context.switchToHttp();
+    const request = http.getRequest<AdminRequest>();
+    http.getResponse<Response>().setHeader('Cache-Control', 'no-store');
+    this.door.assertOpenTo(request.ip);
+    const admin = await this.admins.whoIs(bearerOf(request));
+    if (!admin) throw new UnauthorizedException('Please sign in again');
+    const needs = this.reflector.getAllAndOverride<AdminPermission | 'nothing' | undefined>(NEEDS, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    // An address that does not say what it needs stays closed.
+    if (!needs || (needs !== 'nothing' && !may(admin.role, needs))) {
+      throw new ForbiddenException('Your role does not include this');
     }
-    const given = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1] ?? '';
-    if (timingSafeEqual(digest(given), digest(secret))) return true;
-    this.limiter.check(wrongTries, WRONG_TRIES, WRONG_TRIES_WINDOW_MS);
-    throw new UnauthorizedException('Wrong admin password');
+    request.admin = admin;
+    return true;
   }
 }
+
+/** Only for the team, and only with this permission. "nothing": everybody who is signed in. */
+export const AdminOnly = (needs: AdminPermission | 'nothing') =>
+  applyDecorators(SetMetadata(NEEDS, needs), UseGuards(AdminGuard));
+
+export const CurrentAdmin = createParamDecorator(
+  (_data: unknown, context: ExecutionContext): CurrentAdminUser =>
+    context.switchToHttp().getRequest<AdminRequest>().admin!,
+);

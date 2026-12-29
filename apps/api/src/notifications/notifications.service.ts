@@ -18,7 +18,7 @@ import {
   InMemoryAppNotificationsRepository,
   type StoredAppNotification,
 } from './app-notification.repository';
-import type { AppNotificationFilter } from './app-notification.schema';
+import type { AppNotificationFilter, TeamKind } from './app-notification.schema';
 import {
   hashFcmToken,
   NOTIFICATION_DEVICE_REPOSITORY,
@@ -53,6 +53,8 @@ type ServiceAccount = {
 /** Google normally answers in well under a second. Nobody's request should wait longer than this. */
 const FCM_TIMEOUT_MS = 8000;
 const HOUR_SECONDS = 60 * 60;
+/** Stands where a couple and a person stand in every other line of the inbox. */
+const TEAM = 'feelmii';
 
 type PushOptions = {
   kind?: AlertKind;
@@ -278,6 +280,49 @@ export class NotificationsService {
       messageId,
       formatSnippet(content, 90),
     );
+  }
+
+  /**
+   * Something from the Feelmii team, in the inbox and on the phone. The same `id` arrives once, however
+   * often it is sent.
+   */
+  async fromTeam(
+    userId: string,
+    { kind, id, title, body }: { kind: TeamKind; id: string; title: string; body: string },
+  ) {
+    const { notification, created } = await this.appNotifications.createIdempotent({
+      userId,
+      coupleId: TEAM,
+      actorUserId: TEAM,
+      kind,
+      title,
+      body,
+      targetRoute: kind === 'nudge' ? '/pairing' : '/home',
+      targetParams: {},
+      entityId: id,
+      dedupeKey: `${kind}:${id}`,
+    });
+    if (!created) return undefined;
+    return { notification, unreadCount: await this.appNotifications.countUnread(userId) };
+  }
+
+  /** The push says that there is something, never what: a warning is nobody else's business. */
+  async ringFromTeam(userId: string, kind: TeamKind, id: string): Promise<boolean> {
+    return this.sendAlertPush(userId, kind, {
+      alertId: `${kind}:${id}`,
+      coupleId: '',
+      route: kind === 'nudge' ? '/pairing' : '/notifications',
+      tag: `team:${kind}`,
+    });
+  }
+
+  async takeBackFromTeam(kind: TeamKind, id: string): Promise<void> {
+    await this.appNotifications.takeBack(kind, id);
+  }
+
+  /** Warnings not read yet, the oldest first: the app shows them before anything else. */
+  async unreadWarnings(userId: string) {
+    return (await this.appNotifications.unreadOfKind(userId, 'warning')).reverse();
   }
 
   async notifyDrawingSaved(params: {
@@ -843,6 +888,11 @@ export class NotificationsService {
       sampled.push(next);
     }
     return JSON.stringify(sampled);
+  }
+
+  /** Whether a phone can be rung at all from this server. */
+  async canRing(): Promise<boolean> {
+    return Boolean(await this.projectId());
   }
 
   private async projectId(): Promise<string | undefined> {

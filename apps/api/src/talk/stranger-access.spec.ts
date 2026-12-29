@@ -9,6 +9,8 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 
+import { teamOfThree } from '../admin/team.testing';
+
 // An empty value wins over a local .env, so this can never reach a real database.
 process.env.MONGO_URI = '';
 process.env.NODE_ENV = 'test';
@@ -36,6 +38,8 @@ const PUBLIC_ROUTES = new Set([
   'get /reset-password',
   // An app that fell over has no login to show. It keeps nothing unless it is switched on.
   'post /diagnostics/crashes',
+  // The team's way in, with email, password and code. There is no address that makes an account.
+  'post /admin/auth/sign-in',
   // Signed by a per-device secret instead of a login; see NotificationsController.
   'post /notifications/devices/overlay-hug',
 ]);
@@ -219,9 +223,7 @@ describe('every route', () => {
         token,
         method === 'get' ? undefined : {},
       );
-      // The admin addresses stop listening after ten wrong tries.
-      const isRefused = status === 401 || (status === 429 && path.startsWith('/admin/'));
-      if (!isRefused) open.push(`${route} → ${status}`);
+      if (status !== 401) open.push(`${route} → ${status}`);
     }
     return open;
   };
@@ -247,7 +249,89 @@ describe('every route', () => {
 
   it('refuses someone signed in who asks for the admin addresses', async () => {
     const { token } = await signUp('Curious');
-    expect([401, 429]).toContain((await call('get', '/admin/deletions', token)).status);
+    expect((await call('get', '/admin/overview', token)).status).toBe(401);
+    expect((await call('post', '/admin/feedback/search', token, {})).status).toBe(401);
+  });
+
+  it('opens to each role of the team what is meant for it, and nothing else', async () => {
+    const people = await teamOfThree(app, call);
+    const opened = async (token: string) => {
+      const open: string[] = [];
+      for (const route of routes().filter(
+        (item) =>
+          item.includes(' /admin/') &&
+          !PUBLIC_ROUTES.has(item) &&
+          item !== 'post /admin/auth/sign-out',
+      )) {
+        const [method = '', path = ''] = route.split(' ');
+        const { status } = await call(
+          method,
+          path.replace(/:\w+/g, 'some-id'),
+          token,
+          method === 'get' ? undefined : {},
+        );
+        expect(status).not.toBe(401);
+        if (status !== 403) open.push(route);
+      }
+      return open.sort();
+    };
+    const everybody = [
+      'get /admin/active-hours',
+      'get /admin/auth/me',
+      'get /admin/crashes/:fingerprint',
+      'get /admin/growth',
+      'get /admin/metrics',
+      'get /admin/overview',
+      'get /admin/server',
+      'get /admin/users/:userId',
+      'post /admin/crashes/search',
+      'post /admin/deletions/search',
+      'post /admin/feedback/search',
+      'post /admin/users/search',
+    ];
+    const moderators = [
+      'get /admin/reports/:id',
+      'post /admin/feedback/:id/status',
+      'post /admin/reports/search',
+      'get /admin/users/:userId/places',
+      'post /admin/deletions',
+      'post /admin/deletions/:userId/switch-off',
+      'post /admin/reports/:id/status',
+      'post /admin/users/:userId/lift',
+      'post /admin/users/:userId/password-letter',
+      'post /admin/users/:userId/ban',
+      'get /admin/users/:userId/notes',
+      'post /admin/users/:userId/notes',
+      'delete /admin/users/:userId/notes/:noteId',
+      'post /admin/users/:userId/warn',
+      'post /admin/users/:userId/suspend',
+    ];
+    expect(await opened(people.support)).toEqual(everybody);
+    expect(await opened(people.moderator)).toEqual(
+      [...everybody, ...moderators, 'post /admin/users/:userId/sign-out'].sort(),
+    );
+    expect(await opened(people.superAdmin)).toEqual(
+      [
+        ...everybody,
+        ...moderators,
+        'post /admin/users/:userId/sign-out',
+        'delete /admin/team/:id',
+        'post /admin/activity/search',
+        'get /admin/team',
+        'post /admin/deletions/:userId/delete',
+        'post /admin/users/export',
+        'post /admin/feedback/export',
+        'post /admin/news',
+        'post /admin/news/search',
+        'post /admin/news/:id/step',
+        'post /admin/news/:id/take-back',
+        'post /admin/news/reminder',
+        'get /admin/news/reminder',
+        'get /admin/news/sizes',
+      ].sort(),
+    );
+    // An app account is no key to the team, and the other way round.
+    expect((await call('get', '/users/me', people.superAdmin)).status).toBe(401);
   });
 
   it('refuses an expired, foreign or unsigned token', async () => {

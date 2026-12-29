@@ -1,15 +1,4 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  Header,
-  HttpCode,
-  Param,
-  Post,
-  Query,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, UseGuards } from '@nestjs/common';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -23,10 +12,13 @@ import {
   ValidateNested,
 } from 'class-validator';
 
-import { AdminGuard } from '../admin/admin.guard';
+import { AdminActivity } from '../admin/admin-activity';
+import type { CurrentAdminUser } from '../admin/admin-auth.service';
+import { AdminOnly, CurrentAdmin } from '../admin/admin.guard';
 import { JwtAccessGuard } from '../auth/auth.guard';
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
+import { PageDto, trimmed } from '../common/paging';
 import {
   REPORT_CATEGORIES,
   REPORT_STATUSES,
@@ -34,9 +26,6 @@ import {
   type ReportStatus,
 } from './reports.repository';
 import { SafetyService } from './safety.service';
-
-const trimmed = ({ value }: { value: unknown }) =>
-  typeof value === 'string' ? value.trim() : value;
 
 export class PersonDto {
   @IsString() @MinLength(1) @MaxLength(64) userId!: string;
@@ -60,8 +49,9 @@ export class ReportDto extends PersonDto {
   messages?: PickedMessageDto[];
 }
 
-export class ReviewQueryDto {
-  @IsOptional() @IsIn(REPORT_STATUSES) status?: ReportStatus;
+export class ReviewQueryDto extends PageDto {
+  @IsIn(REPORT_STATUSES) status!: ReportStatus;
+  @IsOptional() @IsIn(REPORT_CATEGORIES) category?: ReportCategory;
 }
 
 export class ReviewStepDto {
@@ -97,27 +87,42 @@ export class SafetyController {
   }
 }
 
-/** For the owner's own admin app, as the account deletions are. */
+/** For the team's admin pages. */
 @Controller('admin/reports')
-@UseGuards(AdminGuard)
+@AdminOnly('reports')
 export class ReportReviewController {
-  constructor(private readonly safety: SafetyService) {}
+  constructor(
+    private readonly safety: SafetyService,
+    private readonly activity: AdminActivity,
+  ) {}
 
-  @Get()
-  @Header('Cache-Control', 'no-store')
-  async queue(@Query() { status }: ReviewQueryDto) {
-    return { success: true, data: { reports: await this.safety.reviewQueue(status) } };
+  @Post('search')
+  @HttpCode(200)
+  async queue(@Body() query: ReviewQueryDto) {
+    return { success: true, data: await this.safety.reviewQueue(query) };
   }
 
+  /** It shows a couple's messages, so it is written down who looked. */
   @Get(':id')
-  @Header('Cache-Control', 'no-store')
-  async one(@Param('id') id: string) {
-    return { success: true, data: { report: await this.safety.reviewOne(id) } };
+  async one(@CurrentAdmin() by: CurrentAdminUser, @Param('id') id: string) {
+    const report = await this.safety.reviewOne(id);
+    await this.activity.note(by.name, 'report-opened', { reportId: id });
+    return { success: true, data: { report } };
   }
 
   @Post(':id/status')
   @HttpCode(200)
-  async step(@Param('id') id: string, @Body() { status, note }: ReviewStepDto) {
-    return { success: true, data: { report: await this.safety.reviewStep(id, status, note) } };
+  async step(
+    @CurrentAdmin() by: CurrentAdminUser,
+    @Param('id') id: string,
+    @Body() { status, note }: ReviewStepDto,
+  ) {
+    const report = await this.activity.doing(
+      by.name,
+      'report-moved',
+      { reportId: id, detail: status },
+      () => this.safety.reviewStep(id, status, note, by.name),
+    );
+    return { success: true, data: { report } };
   }
 }

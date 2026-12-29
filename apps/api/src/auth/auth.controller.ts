@@ -2,6 +2,7 @@ import { Body, Controller, HttpCode, Ip, Post } from '@nestjs/common';
 
 import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { AuthService } from './auth.service';
+import { CalledFrom, type Caller } from './caller';
 import {
   ForgotPasswordDto,
   LoginDto,
@@ -28,26 +29,26 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Post('signup')
-  async signup(@Body() input: SignupDto) {
-    return { success: true, data: await this.authService.signup(input) };
+  async signup(@Body() input: SignupDto, @CalledFrom() caller: Caller) {
+    return { success: true, data: await this.authService.signup(input, caller) };
   }
 
   @Post('login')
-  async login(@Body() input: LoginDto) {
-    return { success: true, data: await this.authService.login(input) };
+  async login(@Body() input: LoginDto, @CalledFrom() caller: Caller) {
+    return { success: true, data: await this.authService.login(input, caller) };
   }
 
   @Post('google')
-  async google(@Body() input: GoogleLoginDto) {
+  async google(@Body() input: GoogleLoginDto, @CalledFrom() caller: Caller) {
     return {
       success: true,
-      data: await this.authService.googleLogin(input.idToken, input.password),
+      data: await this.authService.googleLogin(input.idToken, input.password, caller),
     };
   }
 
   @Post('refresh')
-  async refresh(@Body() input: RefreshTokenDto) {
-    return { success: true, data: await this.authService.refresh(input.refreshToken) };
+  async refresh(@Body() input: RefreshTokenDto, @CalledFrom() caller: Caller) {
+    return { success: true, data: await this.authService.refresh(input.refreshToken, caller) };
   }
 
   @Post('forgot-password')

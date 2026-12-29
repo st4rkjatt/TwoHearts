@@ -1,7 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 
-import { AdminGuard } from '../admin/admin.guard';
 import { AuthModule } from '../auth/auth.module';
 import { AuthRateLimiter } from '../auth/auth-rate-limiter';
 import { CouplesModule } from '../couples/couples.module';
@@ -42,9 +41,9 @@ const withMongo = Boolean(process.env.MONGO_URI);
       provide: REPORTS_REPOSITORY,
       useClass: withMongo ? MongoReportsRepository : InMemoryReportsRepository,
     },
-    AdminGuard,
     AuthRateLimiter,
     SafetyService,
   ],
+  exports: [SafetyService],
 })
 export class SafetyModule {}

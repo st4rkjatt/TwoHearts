@@ -61,7 +61,15 @@ export function mayRing(choices: AlertChoices, kind: AlertKind, now: Date): bool
 }
 
 export type AlertType =
-  'message' | 'love-note' | 'reaction' | 'invite-request' | 'connected' | 'draw-invite';
+  | 'message'
+  | 'love-note'
+  | 'reaction'
+  | 'invite-request'
+  | 'connected'
+  | 'draw-invite'
+  | 'warning'
+  | 'news'
+  | 'nudge';
 
 type AlertWords = {
   kind: AlertKind;
@@ -116,6 +124,28 @@ export const ALERT_WORDS: Record<AlertType, AlertWords> = {
     title: 'Come and draw together',
     body: 'Open Feelmii to join the canvas',
     ttlSeconds: 10 * 60,
+  },
+  warning: {
+    kind: 'messages',
+    channel: 'messages',
+    title: 'A message from the Feelmii team',
+    body: 'Open Feelmii to read it',
+    ttlSeconds: 24 * HOUR,
+  },
+  news: {
+    kind: 'messages',
+    channel: 'messages',
+    title: 'News from Feelmii',
+    body: 'Open Feelmii to read it',
+    ttlSeconds: 24 * HOUR,
+  },
+  nudge: {
+    kind: 'pairing',
+    channel: 'pairing',
+    title: 'Feelmii is made for two',
+    body: 'Open Feelmii to invite your partner',
+    // Tomorrow it would come at an odd hour.
+    ttlSeconds: 4 * HOUR,
   },
 };
 

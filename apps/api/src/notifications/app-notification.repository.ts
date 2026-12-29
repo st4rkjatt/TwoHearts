@@ -52,6 +52,10 @@ export interface AppNotificationsRepository {
     nextCursor?: string;
   }>;
   countUnread(userId: string): Promise<number>;
+  /** Of one kind, the newest first. */
+  unreadOfKind(userId: string, kind: AppNotificationKind): Promise<StoredAppNotification[]>;
+  /** Out of every inbox at once, without counting what is left in each. */
+  takeBack(kind: AppNotificationKind, entityId: string): Promise<void>;
   /** Every kind but chat, newest first. */
   listOthers(
     userId: string,
@@ -188,6 +192,15 @@ export class InMemoryAppNotificationsRepository implements AppNotificationsRepos
 
   async countUnread(userId: string) {
     return [...this.items.values()].filter((item) => item.userId === userId && !item.readAt).length;
+  }
+
+  async unreadOfKind(userId: string, kind: AppNotificationKind) {
+    return this.ofUser(userId).filter((item) => item.kind === kind && !item.readAt);
+  }
+
+  async takeBack(kind: AppNotificationKind, entityId: string) {
+    for (const [id, item] of this.items)
+      if (item.kind === kind && item.entityId === entityId) this.items.delete(id);
   }
 
   private ofUser(userId: string): StoredAppNotification[] {
@@ -580,6 +593,19 @@ export class MongoAppNotificationsRepository implements AppNotificationsReposito
 
   async deleteByEntity(kind: AppNotificationKind, entityId: string) {
     return this.deleteByEntities([kind], [entityId]);
+  }
+
+  async unreadOfKind(userId: string, kind: AppNotificationKind) {
+    const values = await this.model
+      .find({ userId, readAt: { $exists: false }, kind })
+      .sort({ createdAt: -1 })
+      .lean()
+      .exec();
+    return values.map(toStored);
+  }
+
+  async takeBack(kind: AppNotificationKind, entityId: string) {
+    await this.model.deleteMany({ kind, entityId }).exec();
   }
 
   async deleteByEntities(kinds: AppNotificationKind[], entityIds: string[]) {

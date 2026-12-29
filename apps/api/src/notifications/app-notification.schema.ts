@@ -2,8 +2,22 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument } from 'mongoose';
 
 export type AppNotificationDocument = HydratedDocument<AppNotification>;
-export type AppNotificationKind =
-  'drawing' | 'love-note' | 'chat' | 'reaction' | 'pairing' | 'mood' | 'interaction';
+/** What the Feelmii team sends: a warning to one person, news to many, and "invite your partner". */
+export const TEAM_KINDS = ['warning', 'news', 'nudge'] as const;
+export type TeamKind = (typeof TEAM_KINDS)[number];
+const KINDS = [
+  'drawing',
+  'love-note',
+  'chat',
+  'reaction',
+  'pairing',
+  'mood',
+  'interaction',
+  ...TEAM_KINDS,
+] as const;
+export type AppNotificationKind = (typeof KINDS)[number];
+/** The longest text the team can send. What the app writes itself is far shorter. */
+export const MAX_TEAM_TEXT = 500;
 export type AppNotificationFilter = 'all' | 'unread' | 'drawing' | 'notes' | 'moods' | 'partner';
 export type AppNotificationTargetRoute = '/drawing' | '/chat' | '/home' | '/pairing';
 
@@ -12,13 +26,9 @@ export class AppNotification {
   @Prop({ required: true, index: true }) userId!: string;
   @Prop({ required: true }) coupleId!: string;
   @Prop({ required: true }) actorUserId!: string;
-  @Prop({
-    required: true,
-    enum: ['drawing', 'love-note', 'chat', 'reaction', 'pairing', 'mood', 'interaction'],
-  })
-  kind!: AppNotificationKind;
+  @Prop({ type: String, required: true, enum: KINDS }) kind!: AppNotificationKind;
   @Prop({ required: true, maxlength: 120 }) title!: string;
-  @Prop({ required: true, maxlength: 200 }) body!: string;
+  @Prop({ required: true, maxlength: MAX_TEAM_TEXT }) body!: string;
   @Prop({ required: true, enum: ['/drawing', '/chat', '/home', '/pairing'] })
   targetRoute!: AppNotificationTargetRoute;
   @Prop({ type: Object, default: {} }) targetParams!: Record<string, string>;

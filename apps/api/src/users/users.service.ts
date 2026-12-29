@@ -1,7 +1,13 @@
 import { type LivingRoomId } from './rooms';
 import type { StageCharacterId } from './stage-character';
 import { type AvatarLook } from './wardrobe';
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 
 import {
   CreateStoredUser,
@@ -35,6 +41,8 @@ export interface PublicUser {
   createdAt: string;
   updatedAt: string;
 }
+
+const MOST_MATCHES = 1000;
 
 function ageFromBirthDate(dateOfBirth?: string): number | undefined {
   if (!dateOfBirth) return undefined;
@@ -84,6 +92,23 @@ export class UsersService {
     const user = await this.repository.updateById(id, input);
     if (!user) throw new NotFoundException('User not found');
     return user;
+  }
+
+  namesOf(ids: string[]): Promise<Map<string, string>> {
+    return this.repository.namesOf([...new Set(ids)]);
+  }
+
+  /** For finding what belongs to people by their name or email; a whole id counts as itself. */
+  async idsMatching(text: string): Promise<string[]> {
+    const ids = await this.repository.idsMatching(text, MOST_MATCHES + 1);
+    if (ids.length > MOST_MATCHES) {
+      throw new BadRequestException('This fits too many people. Type more of the name or email.');
+    }
+    return [...ids, text];
+  }
+
+  seen(id: string, at: Date): Promise<Date | undefined> {
+    return this.repository.seen(id, at);
   }
 
   toPublicUser(user: StoredUser): PublicUser {

@@ -1,36 +1,63 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
-  Header,
   HttpCode,
   Inject,
   Injectable,
   Ip,
   Module,
+  NotFoundException,
+  Param,
   Post,
-  UseGuards,
 } from '@nestjs/common';
 import { InjectModel, MongooseModule, Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
-import { Model } from 'mongoose';
+import { type FilterQuery, Model } from 'mongoose';
 import { createHash } from 'node:crypto';
 
-import { AdminGuard } from '../admin/admin.guard';
+import { AdminOnly } from '../admin/admin.guard';
 import { AuthRateLimiter } from '../auth/auth-rate-limiter';
+import {
+  containing,
+  countOf,
+  has,
+  PAGE,
+  type Page,
+  PageDto,
+  pageInMemory,
+  type PageQuery,
+  toPage,
+} from '../common/paging';
 import { redact } from './redact';
 
 const KEPT_SECONDS = 30 * 24 * 60 * 60;
 const PER_HOUR = 20;
 const CRASHES = Symbol('CRASHES');
 
+const SOURCES = ['js', 'native', 'unity'] as const;
+type Source = (typeof SOURCES)[number];
+const VERSION = /^[\w.+-]{1,40}$/;
+
 export class CrashDto {
-  @IsIn(['js', 'native', 'unity']) source!: 'js' | 'native' | 'unity';
-  @IsString() @Matches(/^[\w.+-]{1,40}$/) appVersion!: string;
+  @IsIn(SOURCES) source!: Source;
+  @IsString() @Matches(VERSION) appVersion!: string;
   @IsOptional() @IsString() @Matches(/^[\w .-]{1,40}$/) system?: string;
   @IsString() @MaxLength(200) name!: string;
   @IsString() @MaxLength(1000) message!: string;
   @IsString() @MaxLength(12_000) stack!: string;
+}
+
+/** The text is a part of what fell over, its message or its place in the program. */
+export class CrashQueryDto extends PageDto {
+  @IsOptional() @IsIn(SOURCES) source?: Source;
+  @IsOptional() @IsString() @Matches(VERSION) appVersion?: string;
+  /** Otherwise the ones that came most often come first. */
+  @IsOptional() @IsIn(['count', 'lastAt']) order?: 'count' | 'lastAt';
+}
+export class FingerprintDto {
+  @Matches(/^[\da-f]{64}$/) fingerprint!: string;
 }
 
 /**
@@ -51,12 +78,20 @@ export class CrashReport {
   @Prop({ type: Date, required: true, expires: KEPT_SECONDS }) lastAt!: Date;
 }
 export const CrashReportSchema = SchemaFactory.createForClass(CrashReport);
+CrashReportSchema.index({ count: -1, fingerprint: 1 });
 export type StoredCrash = Omit<CrashReport, never>;
 type NewCrash = Omit<StoredCrash, 'count' | 'firstAt' | 'lastAt'>;
+/** The place in the program is long, and only shown with one crash. */
+export type ListedCrash = Omit<StoredCrash, 'stack' | 'message' | 'firstAt' | 'system'>;
+export type CrashSearch = PageQuery & Pick<CrashQueryDto, 'source' | 'appVersion' | 'order'>;
 
 export interface CrashStore {
   add(crash: NewCrash, now: Date): Promise<void>;
-  list(): Promise<StoredCrash[]>;
+  search(query: CrashSearch): Promise<Page<ListedCrash>>;
+  find(fingerprint: string): Promise<StoredCrash | undefined>;
+  /** The app versions that fell over. */
+  versions(): Promise<string[]>;
+  countSince(date: Date): Promise<number>;
 }
 
 @Injectable()
@@ -71,8 +106,28 @@ export class InMemoryCrashStore implements CrashStore {
       lastAt: now,
     });
   }
-  async list() {
-    return [...this.crashes.values()].sort((a, b) => b.count - a.count);
+  async search({ text, source, appVersion, order = 'count', ...page }: CrashSearch) {
+    const found = [...this.crashes.values()]
+      .filter(
+        (crash) =>
+          has(text, crash.name, crash.message, crash.stack) &&
+          (!source || crash.source === source) &&
+          (!appVersion || crash.appVersion === appVersion),
+      )
+      .sort((a, b) => +b[order] - +a[order])
+      .map(({ fingerprint, source, appVersion, name, count, lastAt }) => ({
+        ...{ fingerprint, source, appVersion, name, count, lastAt },
+      }));
+    return pageInMemory<ListedCrash>(found, page, ({ fingerprint }) => fingerprint);
+  }
+  async find(fingerprint: string) {
+    return this.crashes.get(fingerprint);
+  }
+  async versions() {
+    return [...new Set([...this.crashes.values()].map(({ appVersion }) => appVersion))];
+  }
+  async countSince(date: Date) {
+    return [...this.crashes.values()].filter(({ lastAt }) => lastAt >= date).length;
   }
 }
 
@@ -91,8 +146,43 @@ export class MongoCrashStore implements CrashStore {
       )
       .exec();
   }
-  async list() {
-    return this.model.find().select('-_id -__v').sort({ count: -1 }).limit(200).lean().exec();
+  async search({ text, source, appVersion, order = 'count', before, total }: CrashSearch) {
+    const wanted: FilterQuery<CrashReport> = {
+      ...(source ? { source } : {}),
+      ...(appVersion ? { appVersion } : {}),
+      ...(text
+        ? { $or: ['name', 'message', 'stack'].map((f) => ({ [f]: containing(text) })) }
+        : {}),
+    };
+    // Where the page before ended. The number alone could be the same for many.
+    const [, value, fingerprint] = /^(\d+)-(\w+)$/.exec(before ?? '') ?? [];
+    if (before && !fingerprint) throw new BadRequestException('There is no such page');
+    const last = order === 'count' ? Number(value) : new Date(Number(value));
+    const after = fingerprint && {
+      [order]: { $lte: last },
+      $or: [{ [order]: { $lt: last } }, { fingerprint: { $gt: fingerprint } }],
+    };
+    const [values, count] = await Promise.all([
+      this.model
+        .find(after ? { $and: [wanted, after] } : wanted)
+        .select('-_id fingerprint source appVersion name count lastAt')
+        .sort({ [order]: -1, fingerprint: 1 })
+        .limit(PAGE + 1)
+        .lean<ListedCrash[]>()
+        .exec(),
+      total ? countOf(this.model, wanted) : undefined,
+    ]);
+    return toPage(values, (row) => `${+row[order]}-${row.fingerprint}`, count);
+  }
+  async find(fingerprint: string) {
+    const value = await this.model.findOne({ fingerprint }).select('-_id -__v').lean().exec();
+    return value ?? undefined;
+  }
+  versions() {
+    return this.model.distinct('appVersion').exec();
+  }
+  countSince(date: Date) {
+    return this.model.countDocuments({ lastAt: { $gte: date } }).exec();
   }
 }
 
@@ -129,8 +219,25 @@ export class CrashReportsService {
     return { kept: true };
   }
 
-  list() {
-    return this.store.list();
+  async list(query: CrashSearch) {
+    const [page, versions] = await Promise.all([this.store.search(query), this.store.versions()]);
+    // The newest version first, in the order of its numbers: 1.10 comes after 1.9.
+    const newestFirst = (a: string, b: string) => b.localeCompare(a, 'en', { numeric: true });
+    return { ...page, on: isOn(), versions: versions.sort(newestFirst) };
+  }
+
+  async one(fingerprint: string): Promise<StoredCrash> {
+    const crash = await this.store.find(fingerprint);
+    if (!crash) throw new NotFoundException('This crash is gone: nobody had it for 30 days');
+    return crash;
+  }
+
+  countSince(date: Date): Promise<number> {
+    return this.store.countSince(date);
+  }
+
+  get isOn(): boolean {
+    return isOn();
   }
 }
 
@@ -145,11 +252,17 @@ export class CrashReportsController {
     return { success: true, data: await this.crashes.add(input, ip) };
   }
 
-  @Get('admin/crashes')
-  @UseGuards(AdminGuard)
-  @Header('Cache-Control', 'no-store')
-  async list() {
-    return { success: true, data: { crashes: await this.crashes.list() } };
+  @Post('admin/crashes/search')
+  @HttpCode(200)
+  @AdminOnly('crashes')
+  async list(@Body() query: CrashQueryDto) {
+    return { success: true, data: await this.crashes.list(query) };
+  }
+
+  @Get('admin/crashes/:fingerprint')
+  @AdminOnly('crashes')
+  async one(@Param() { fingerprint }: FingerprintDto) {
+    return { success: true, data: { crash: await this.crashes.one(fingerprint) } };
   }
 }
 
@@ -168,8 +281,8 @@ const withMongo = Boolean(process.env.MONGO_URI);
   providers: [
     { provide: CRASHES, useClass: withMongo ? MongoCrashStore : InMemoryCrashStore },
     CrashReportsService,
-    AdminGuard,
     AuthRateLimiter,
   ],
+  exports: [CrashReportsService],
 })
 export class DiagnosticsModule {}
