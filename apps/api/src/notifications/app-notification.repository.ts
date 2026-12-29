@@ -101,7 +101,7 @@ export interface AppNotificationsRepository {
   markAllRead(userId: string, now: Date): Promise<{ unreadCount: number; updatedCount: number }>;
 }
 
-function toStored(value: AppNotificationDocument | Record<string, unknown>): StoredAppNotification {
+function toStored(value: AppNotification | Record<string, unknown>): StoredAppNotification {
   const raw = value as AppNotificationDocument & Record<string, unknown>;
   const targetParamsRaw =
     raw.targetParams && typeof raw.targetParams === 'object'
@@ -428,7 +428,7 @@ export class MongoAppNotificationsRepository implements AppNotificationsReposito
     return {
       userId,
       coupleId,
-      kind: 'chat',
+      kind: 'chat' as const,
       readAt: { $exists: read },
       createdAt: { $lte: upTo },
     };
@@ -547,7 +547,7 @@ export class MongoAppNotificationsRepository implements AppNotificationsReposito
       return { unreadCount: await this.countUnread(userId) };
     }
     const updated = await this.model
-      .findOneAndUpdate({ _id: id, userId }, { $min: { readAt: now } }, { new: true })
+      .findOneAndUpdate({ _id: id, userId }, { $min: { readAt: now } }, { returnDocument: 'after' })
       .lean()
       .exec();
     const unreadCount = await this.countUnread(userId);

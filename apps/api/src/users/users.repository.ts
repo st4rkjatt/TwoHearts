@@ -3,7 +3,7 @@ import { type LivingRoomId } from './rooms';
 import { type AvatarLook } from './wardrobe';
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { type FilterQuery, isValidObjectId, Model } from 'mongoose';
+import { isValidObjectId, Model, type QueryFilter } from 'mongoose';
 import { randomUUID } from 'node:crypto';
 
 import { byDay, countByDay, type DayCount, perIndiaDay } from '../common/india-days';
@@ -179,7 +179,7 @@ const ENDED_SESSION = {
   refreshTokenExpiresAt: undefined,
 } as const;
 
-function toStoredUser(value: UserDocument | Record<string, unknown>): StoredUser {
+function toStoredUser(value: User | Record<string, unknown>): StoredUser {
   const raw = value as UserDocument & Record<string, unknown>;
   const id = raw._id?.toString() ?? String(raw.id);
   return {
@@ -374,7 +374,7 @@ export class MongoUsersRepository implements UsersRepository {
     { ids: only, text, state, joined, active, before, total }: UserSearch,
     now: Date,
   ): Promise<Page<ListedUser>> {
-    const all: FilterQuery<User>[] = only ? [{ _id: { $in: only } }] : [];
+    const all: QueryFilter<User>[] = only ? [{ _id: { $in: only } }] : [];
     if (text) {
       const ids = await this.idsMatching(text, FEW + 1);
       if (isValidObjectId(text)) ids.push(text);
@@ -412,7 +412,7 @@ export class MongoUsersRepository implements UsersRepository {
       suspendedAt: { $exists: true },
       $or: [{ suspendedUntil: { $exists: false } }, { suspendedUntil: { $gt: now } }],
     };
-    const wanted: FilterQuery<User> = {
+    const wanted: QueryFilter<User> = {
       switchedOffAt: { $exists: false },
       $nor: [keptOut],
       ...(joined ? { createdAt: { $gte: joined.from, $lt: joined.to } } : {}),
@@ -430,7 +430,7 @@ export class MongoUsersRepository implements UsersRepository {
   }
 
   /** Each half goes through its own index, so only the accounts that match are read. */
-  private named(text: string): FilterQuery<User>[] {
+  private named(text: string): QueryFilter<User>[] {
     return [{ email: containing(text) }, { displayName: containing(text) }];
   }
 
@@ -475,7 +475,7 @@ export class MongoUsersRepository implements UsersRepository {
 
   async seen(id: string, at: Date): Promise<Date | undefined> {
     const value = await this.model
-      .findByIdAndUpdate(id, { $set: { lastSeenAt: at } }, { new: false })
+      .findByIdAndUpdate(id, { $set: { lastSeenAt: at } }, { returnDocument: 'before' })
       .select('lastSeenAt')
       .lean()
       .exec();
@@ -516,7 +516,7 @@ export class MongoUsersRepository implements UsersRepository {
             $or: [{ firebaseUid: { $exists: false } }, { firebaseUid: uid }],
           },
           { $set: { firebaseUid: uid } },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .select('+firebaseUid')
         .lean()
@@ -562,7 +562,7 @@ export class MongoUsersRepository implements UsersRepository {
           $set: { passwordHash },
           $unset: Object.fromEntries(Object.keys(ENDED_SESSION).map((key) => [key, 1])),
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean()
       .exec();
@@ -589,7 +589,7 @@ export class MongoUsersRepository implements UsersRepository {
         ? { ...(Object.keys(set).length > 0 ? { $set: set } : {}), $unset: unset }
         : { $set: set };
     const value = await this.model
-      .findByIdAndUpdate(id, update, { new: true })
+      .findByIdAndUpdate(id, update, { returnDocument: 'after' })
       .select(
         '+firebaseUid +passwordHash +refreshTokenHash +refreshTokenExpiresAt +passwordResetTokenHash +passwordResetExpiresAt +coupleId',
       )

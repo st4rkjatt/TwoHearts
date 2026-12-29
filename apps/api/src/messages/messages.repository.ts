@@ -80,7 +80,7 @@ export interface MessagesRepository {
   writtenBy(coupleId: string, ids: string[], upTo: Date): Promise<string[]>;
 }
 
-function toStored(value: MessageDocument | Record<string, unknown>): StoredMessage {
+function toStored(value: Message | Record<string, unknown>): StoredMessage {
   const raw = value as MessageDocument & Record<string, unknown>;
   return {
     id: raw._id?.toString() ?? String(raw.id),

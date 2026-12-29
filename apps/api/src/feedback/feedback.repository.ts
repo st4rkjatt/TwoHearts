@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel, Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { type FilterQuery, isValidObjectId, Model } from 'mongoose';
+import { isValidObjectId, Model, type QueryFilter } from 'mongoose';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -110,7 +110,7 @@ export class MongoFeedbackRepository implements FeedbackRepository {
     });
   }
   async search({ text, userIds, status, kind, before, total }: FeedbackSearch) {
-    const wanted: FilterQuery<Feedback> = {
+    const wanted: QueryFilter<Feedback> = {
       ...(status ? { status } : {}),
       ...(kind ? { kind } : {}),
       ...(text ? { $or: [{ text: containing(text) }, { userId: { $in: userIds ?? [] } }] } : {}),
@@ -130,7 +130,7 @@ export class MongoFeedbackRepository implements FeedbackRepository {
   async setStatus(id: string, status: FeedbackStatus) {
     if (!isValidObjectId(id)) return undefined;
     const value = await this.model
-      .findByIdAndUpdate(id, { $set: { status } }, { new: true })
+      .findByIdAndUpdate(id, { $set: { status } }, { returnDocument: 'after' })
       .select(SHOWN)
       .lean()
       .exec();

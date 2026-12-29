@@ -105,7 +105,7 @@ function emptyAnalytics(): DrawingAnalyticsSummary {
   };
 }
 
-function toStored(value: DrawingDocument | Record<string, unknown>): StoredDrawing {
+function toStored(value: Drawing | Record<string, unknown>): StoredDrawing {
   const raw = value as DrawingDocument & Record<string, unknown>;
   return {
     id: raw._id?.toString() ?? String(raw.id),
@@ -157,7 +157,10 @@ export class InMemoryDrawingsRepository implements DrawingsRepository {
   }
   async list(coupleId: string, limit: number, senderUserId?: string) {
     return [...this.drawings.values()]
-      .filter((drawing) => drawing.coupleId === coupleId && (!senderUserId || drawing.senderUserId === senderUserId))
+      .filter(
+        (drawing) =>
+          drawing.coupleId === coupleId && (!senderUserId || drawing.senderUserId === senderUserId),
+      )
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .slice(0, limit);
   }
@@ -262,7 +265,11 @@ export class MongoDrawingsRepository implements DrawingsRepository {
     if (meta?.channel) setFields.deliveryChannel = meta.channel;
     if (meta?.overlayOutcome) setFields.overlayOutcome = meta.overlayOutcome;
     const value = await this.model
-      .findOneAndUpdate({ _id: id }, { $set: setFields, $min: { deliveredAt: now } }, { new: true })
+      .findOneAndUpdate(
+        { _id: id },
+        { $set: setFields, $min: { deliveredAt: now } },
+        { returnDocument: 'after' },
+      )
       .lean()
       .exec();
     return value ? toStored(value) : undefined;
@@ -279,7 +286,7 @@ export class MongoDrawingsRepository implements DrawingsRepository {
           $min: { deliveredAt: now, openedAt: now },
           $inc: { openCount: 1 },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean()
       .exec();
@@ -293,7 +300,7 @@ export class MongoDrawingsRepository implements DrawingsRepository {
       .findOneAndUpdate(
         { _id: id },
         { $set: setFields, $min: { deliveredAt: now, dismissedAt: now } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean()
       .exec();

@@ -192,7 +192,8 @@ export class InMemoryTalkSessionsRepository implements TalkSessionsRepository {
     if (!session) return undefined;
     if (!session.recentActions.includes(change.id)) {
       const next = nextMoments(session, change);
-      if ('refused' in next) return { session: toStored(session), done: false, refused: next.refused };
+      if ('refused' in next)
+        return { session: toStored(session), done: false, refused: next.refused };
       session.moments = next.moments;
       if (next.ask) session.ask = next.ask;
       this.count(session, change.id);
@@ -316,7 +317,7 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
           ...(feeling ? { $set: { [field]: feeling } } : { $unset: { [field]: 1 } }),
           ...counted(clientActionId),
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean()
       .exec();
@@ -335,7 +336,7 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
           ...(posture === 'sit' ? { $unset: { [field]: 1 } } : { $set: { [field]: posture } }),
           ...counted(clientActionId),
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean()
       .exec();
@@ -357,7 +358,7 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
         .findOneAndUpdate(
           { coupleId, version: now.version },
           { $set: next, ...counted(id) },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean()
         .exec();
@@ -378,7 +379,7 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
           [`pickedUp.${recipientId}.id`]: { $ne: flower.id },
         },
         { $set: { [waiting]: flower }, ...counted(flower.id) },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean()
       .exec();
@@ -401,7 +402,7 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
           $set: { [`pickedUp.${userId}`]: { id: flowerId, at, ...(item ? { item } : {}) } },
           ...counted(clientActionId),
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean()
       .exec();
@@ -425,7 +426,7 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
         .findOneAndUpdate(
           { coupleId, version: now.version },
           { $set: result.to, ...counted(clientActionId) },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean()
         .exec();
@@ -444,7 +445,7 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
         at
           ? { $set: { [field]: at }, $inc: { version: 1 } }
           : { $unset: { [field]: 1 }, $inc: { version: 1 } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean()
       .exec();
@@ -460,7 +461,7 @@ export class MongoTalkSessionsRepository implements TalkSessionsRepository {
       .findOneAndUpdate(
         { coupleId },
         { $setOnInsert: { coupleId, version: 1 } },
-        { new: true, upsert: true },
+        { returnDocument: 'after', upsert: true },
       )
       .lean()
       .exec();

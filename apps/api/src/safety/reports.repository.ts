@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel, Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { type FilterQuery, isValidObjectId, Model, Schema as MongooseSchema } from 'mongoose';
+import { isValidObjectId, Model, type QueryFilter, Schema as MongooseSchema } from 'mongoose';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -230,7 +230,7 @@ export class MongoReportsRepository implements ReportsRepository {
     }
   }
   async search({ status, category, userIds, before, total }: ReportSearch) {
-    const wanted: FilterQuery<SafetyReport> = {
+    const wanted: QueryFilter<SafetyReport> = {
       status,
       ...(category ? { category } : {}),
       ...(userIds
@@ -239,7 +239,7 @@ export class MongoReportsRepository implements ReportsRepository {
     };
     const [rows, count] = await Promise.all([
       isClosed(status)
-        ? this.rows(olderThan(wanted, before), -1, PAGE + 1)
+        ? this.rows(olderThan<SafetyReport>(wanted, before), -1, PAGE + 1)
         : this.waitingRows(wanted, category, before),
       total ? this.model.countDocuments(wanted).exec() : undefined,
     ]);
@@ -249,7 +249,7 @@ export class MongoReportsRepository implements ReportsRepository {
 
   /** Two lists after each other. The cursor says in which of them the page before ended. */
   private async waitingRows(
-    wanted: FilterQuery<SafetyReport>,
+    wanted: QueryFilter<SafetyReport>,
     category?: ReportCategory,
     before = '',
   ): Promise<ListedReport[]> {
@@ -266,7 +266,7 @@ export class MongoReportsRepository implements ReportsRepository {
     return [...urgent, ...others];
   }
 
-  private async rows(wanted: FilterQuery<SafetyReport>, order: 1 | -1, limit: number) {
+  private async rows(wanted: QueryFilter<SafetyReport>, order: 1 | -1, limit: number) {
     const values = await this.model
       .find(wanted, {
         reporterUserId: 1,
@@ -304,7 +304,7 @@ export class MongoReportsRepository implements ReportsRepository {
       .findByIdAndUpdate(
         id,
         { $set: { status: step.status }, $push: { history: step } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean()
       .exec();

@@ -179,7 +179,7 @@ export class MongoExperimentsRepository implements ExperimentsRepository {
           fromUserId: 'from' in by ? by.from : { $ne: by.notFrom },
         },
         { $set: { state } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean()
       .exec();

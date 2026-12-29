@@ -16,6 +16,12 @@ import { createConnection, Types } from 'mongoose';
 import { teamOfThree } from '../admin/team.testing';
 import { perIndiaDay } from '../common/india-days';
 
+// The driver loads `os` with a dynamic import(), which Jest cannot do. It hides that error and says nothing
+// about itself, and the database then refuses it. Only here: a server that runs by itself can do it.
+jest.mock('mongodb/lib/runtime_adapters', () => ({
+  resolveRuntimeAdapters: async () => ({ os: jest.requireActual('node:os') }),
+}));
+
 const server = process.env.TEST_MONGO_URI ?? '';
 const local = /^mongodb:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(server);
 const database = `feelmii_test_${randomUUID().slice(0, 8)}`;

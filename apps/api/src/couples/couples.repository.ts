@@ -92,7 +92,7 @@ function toJoinRequest(value: unknown): CoupleJoinRequest | undefined {
   };
 }
 
-function toStoredCouple(value: CoupleDocument | Record<string, unknown>): StoredCouple {
+function toStoredCouple(value: Couple | Record<string, unknown>): StoredCouple {
   const raw = value as CoupleDocument & Record<string, unknown>;
   const joinRequest = toJoinRequest(raw.joinRequest);
   return {
@@ -630,7 +630,7 @@ export class MongoCouplesRepository implements CouplesRepository {
             inviteFailedAttempts: 1,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select(PRIVATE_SELECT)
       .lean()
@@ -674,7 +674,7 @@ export class MongoCouplesRepository implements CouplesRepository {
           $set: setFields,
           $unset: unsetFields,
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select(PRIVATE_SELECT)
       .lean()
@@ -706,7 +706,7 @@ export class MongoCouplesRepository implements CouplesRepository {
           // A request that was made in time keeps its own time, even past the end of the invite.
           $max: { pairingCodeExpiresAt: request.expiresAt },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select(PRIVATE_SELECT)
       .lean()
@@ -737,7 +737,7 @@ export class MongoCouplesRepository implements CouplesRepository {
       .findOneAndUpdate(
         { _id: id, status: 'pending', 'joinRequest.userId': requesterUserId },
         update,
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select(PRIVATE_SELECT)
       .lean()
@@ -754,7 +754,7 @@ export class MongoCouplesRepository implements CouplesRepository {
       .findOneAndUpdate(
         { _id: id, status: 'pending' },
         { $inc: { inviteFailedAttempts: 1 }, $set: { updatedAt: now } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select(PRIVATE_SELECT)
       .lean()
@@ -802,7 +802,7 @@ export class MongoCouplesRepository implements CouplesRepository {
             inviteFailedAttempts: 1,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select(PRIVATE_SELECT)
       .lean()
@@ -824,7 +824,7 @@ export class MongoCouplesRepository implements CouplesRepository {
             inviteFailedAttempts: 1,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .select(PRIVATE_SELECT)
       .lean()

@@ -14,7 +14,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel, MongooseModule, Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
-import { type FilterQuery, Model } from 'mongoose';
+import { Model, type QueryFilter } from 'mongoose';
 import { createHash } from 'node:crypto';
 
 import { AdminOnly } from '../admin/admin.guard';
@@ -147,7 +147,7 @@ export class MongoCrashStore implements CrashStore {
       .exec();
   }
   async search({ text, source, appVersion, order = 'count', before, total }: CrashSearch) {
-    const wanted: FilterQuery<CrashReport> = {
+    const wanted: QueryFilter<CrashReport> = {
       ...(source ? { source } : {}),
       ...(appVersion ? { appVersion } : {}),
       ...(text

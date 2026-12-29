@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel, Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { type FilterQuery, isValidObjectId, Model } from 'mongoose';
+import { isValidObjectId, Model, type QueryFilter } from 'mongoose';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -268,7 +268,7 @@ export class MongoAdminStore implements AdminStore {
       .findOneAndUpdate(
         { email },
         { $set: admin, $setOnInsert: { createdAt } },
-        { new: true, upsert: true },
+        { returnDocument: 'after', upsert: true },
       )
       .lean()
       .exec();
@@ -314,7 +314,7 @@ export class MongoAdminStore implements AdminStore {
       .findOneAndUpdate(
         { _id: network, tries: { $lt: most }, ...free },
         { $inc: { tries: 1 }, $set: { expiresAt: forgetAt } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean()
       .exec();
@@ -363,7 +363,7 @@ export class MongoAdminStore implements AdminStore {
     // The team is a few names, so it is them that are searched and not every line.
     const team = text ? await this.log.distinct('by').exec() : [];
     const by = team.filter((name) => has(text, name));
-    const wanted: FilterQuery<AdminActivityLine> = {
+    const wanted: QueryFilter<AdminActivityLine> = {
       ...(text ? { $or: [{ by: { $in: by } }, { userId: { $in: userIds ?? [] } }] } : {}),
       ...(actions ? { action: { $in: actions } } : {}),
       ...(days ? createdSince(daysAgo(days)) : {}),

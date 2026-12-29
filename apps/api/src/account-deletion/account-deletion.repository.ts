@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { type FilterQuery, Model } from 'mongoose';
+import { Model, type QueryFilter } from 'mongoose';
 
 import {
   containing,
@@ -100,7 +100,7 @@ export class MongoAccountDeletionRepository implements AccountDeletionRepository
   }
 
   async search({ text, statuses, newestFirst, before, total }: DeletionSearch) {
-    const wanted: FilterQuery<AccountDeletionRequest> = {
+    const wanted: QueryFilter<AccountDeletionRequest> = {
       status: { $in: statuses },
       ...(text
         ? { $or: [{ email: containing(text) }, { reason: containing(text) }, { userId: text }] }

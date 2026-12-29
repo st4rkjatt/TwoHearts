@@ -47,9 +47,7 @@ export interface NotificationDeviceRepository {
   removeForUser(userId: string): Promise<void>;
 }
 
-function toStored(
-  value: NotificationDeviceDocument | Record<string, unknown>,
-): StoredNotificationDevice {
+function toStored(value: NotificationDevice | Record<string, unknown>): StoredNotificationDevice {
   const raw = value as NotificationDeviceDocument & Record<string, unknown>;
   return {
     id: raw._id?.toString() ?? String(raw.id),
@@ -160,7 +158,7 @@ export class MongoNotificationDeviceRepository implements NotificationDeviceRepo
               : {}),
           },
         },
-        { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true },
       )
       .select('+token +tokenHash +overlayActionSecretHash')
       .lean()

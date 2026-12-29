@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { Transform } from 'class-transformer';
 import { IsBoolean, IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
-import { type FilterQuery, isValidObjectId, type Model, Types } from 'mongoose';
+import { isValidObjectId, type Model, type QueryFilter, Types } from 'mongoose';
 
 /** Rows on one page of the team's lists. */
 export const PAGE = 25;
@@ -48,11 +48,11 @@ export function cursorId(id: string): string {
 }
 
 /** The rows after the page that ended with `before`, in a list with the newest first. */
-export const olderThan = <T>(wanted: FilterQuery<T>, before?: string): FilterQuery<T> =>
+export const olderThan = <T>(wanted: QueryFilter<T>, before?: string): QueryFilter<T> =>
   before ? { $and: [wanted, { _id: { $lt: cursorId(before) } }] } : wanted;
 
 /** Without a filter the database knows the number and does not have to go through all of them. */
-export const countOf = <T>(model: Model<T>, wanted: FilterQuery<T>): Promise<number> =>
+export const countOf = <T>(model: Model<T>, wanted: QueryFilter<T>): Promise<number> =>
   Object.keys(wanted).length > 0
     ? model.countDocuments(wanted).exec()
     : model.estimatedDocumentCount().exec();
