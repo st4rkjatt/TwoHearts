@@ -113,6 +113,8 @@ function toStored(value: AppNotification | Record<string, unknown>): StoredAppNo
   }
   const storedRoute = String(raw.targetRoute);
   const isRetiredArena = storedRoute === '/arena';
+  // Stored before the chat moved into Talk.
+  const isOldChat = storedRoute === '/chat' && targetParams.kind === 'chat';
   return {
     id: raw._id?.toString() ?? String(raw.id),
     userId: String(raw.userId),
@@ -125,7 +127,11 @@ function toStored(value: AppNotification | Record<string, unknown>): StoredAppNo
       isRetiredArena && raw.body === 'Tap to enter the Grumpy Arena'
         ? 'View your partner’s mood'
         : String(raw.body),
-    targetRoute: isRetiredArena ? '/home' : (storedRoute as AppNotificationTargetRoute),
+    targetRoute: isRetiredArena
+      ? '/home'
+      : isOldChat
+        ? '/talk'
+        : (storedRoute as AppNotificationTargetRoute),
     targetParams,
     ...(typeof raw.entityId === 'string' ? { entityId: raw.entityId } : {}),
     dedupeKey: String(raw.dedupeKey),

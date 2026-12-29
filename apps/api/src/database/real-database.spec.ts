@@ -193,7 +193,15 @@ const inbox = async (who: Person) =>
       last = (data as { message: { createdAt: string } }).message.createdAt;
     }
     const five = await inbox(aarav);
-    expect(five.notifications[0]).toMatchObject({ kind: 'chat', count: 5 });
+    expect(five.notifications[0]).toMatchObject({ kind: 'chat', count: 5, targetRoute: '/talk' });
+    // Those stored before the chat moved into Talk lead there too.
+    const connection = await createConnection(uri).asPromise();
+    const older = await connection
+      .db!.collection('app_notifications')
+      .updateMany({ kind: 'chat' }, { $set: { targetRoute: '/chat' } });
+    await connection.close();
+    expect(older.modifiedCount).toBe(5);
+    expect((await inbox(aarav)).notifications[0]).toMatchObject({ targetRoute: '/talk' });
     await pause(5);
     await write(priya, 'made-up 6');
     expect((await call('POST', '/messages/seen', aarav, { upTo: last })).status).toBe(200);

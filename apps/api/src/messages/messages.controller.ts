@@ -39,6 +39,10 @@ import {
 import { MessagesGateway } from './messages.gateway';
 import { MAX_FILE_BYTES, MessagesService } from './messages.service';
 
+/** Where a tapped notification leads: love notes have a page of their own, the chat is in Talk. */
+const pageOf = ({ id, kind }: { id: string; kind: string }): string =>
+  kind === 'love-note' ? `/chat?kind=love-note&messageId=${encodeURIComponent(id)}` : '/talk';
+
 @Controller('messages')
 @UseGuards(JwtAccessGuard)
 export class MessagesController {
@@ -138,7 +142,7 @@ export class MessagesController {
               .sendAlertPush(recipientUserId, isNote ? 'love-note' : 'message', {
                 alertId: result.message.id,
                 coupleId: result.message.coupleId,
-                route: `/chat?kind=${result.message.kind}&messageId=${encodeURIComponent(result.message.id)}`,
+                route: pageOf(result.message),
                 tag: (isNote ? noteTag : chatTag)(result.message.coupleId),
               })
               .catch(() => undefined);
@@ -183,7 +187,7 @@ export class MessagesController {
             .sendAlertPush(message.senderUserId, 'reaction', {
               alertId: reactionAlertId(message.id),
               coupleId: message.coupleId,
-              route: `/chat?kind=${message.kind}&messageId=${encodeURIComponent(message.id)}`,
+              route: pageOf(message),
               tag: reactionTag(message.coupleId),
             })
             .catch(() => undefined);

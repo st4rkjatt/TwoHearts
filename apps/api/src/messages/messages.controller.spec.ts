@@ -60,6 +60,31 @@ describe('MessagesController edit, delete and clear', () => {
     expect(sent[0]).toMatchObject({ event: 'message:created', payload: { sealed: 'closed' } });
   });
 
+  it('leads from a message and its reaction to Talk, and from a love note to its own page', async () => {
+    for (const [kind, page, route] of [
+      ['chat', '/talk', '/talk'],
+      ['love-note', '/chat', '/chat?kind=love-note&messageId=m1'],
+    ] as const) {
+      const one = { ...message, kind };
+      const { controller, notifications } = setup({
+        send: async () => ({ created: true, message: one }),
+        setReaction: async () => one,
+        hiddenFor: async () => [],
+      });
+      Object.assign(controller, {
+        couples: { getMyCouple: async () => ({ partner: { id: 'b' } }) },
+      });
+      const push = jest.spyOn(notifications, 'sendAlertPush').mockResolvedValue(undefined as never);
+      await controller.send(me, {} as never);
+      expect((await notifications.listInbox('b')).notifications[0]!.targetRoute).toBe(page);
+      await controller.react({ id: 'b', email: '' }, 'm1', { emoji: '❤️' });
+      expect(push.mock.calls.map(([to, , { route: tapped }]) => [to, tapped])).toEqual([
+        ['b', route],
+        ['a', route],
+      ]);
+    }
+  });
+
   it('tells only my phones when it is off my side, and both when it is gone for both', async () => {
     const { controller, notifications, notify, sent } = setup({
       remove: async () => ({ coupleId: 'c1', id: 'm1' }),

@@ -19,7 +19,8 @@ export type AppNotificationKind = (typeof KINDS)[number];
 /** The longest text the team can send. What the app writes itself is far shorter. */
 export const MAX_TEAM_TEXT = 500;
 export type AppNotificationFilter = 'all' | 'unread' | 'drawing' | 'notes' | 'moods' | 'partner';
-export type AppNotificationTargetRoute = '/drawing' | '/chat' | '/home' | '/pairing';
+/** '/chat' is the page of love notes; the chat itself is in '/talk'. */
+export type AppNotificationTargetRoute = '/drawing' | '/chat' | '/home' | '/pairing' | '/talk';
 
 @Schema({ collection: 'app_notifications', timestamps: true })
 export class AppNotification {
@@ -29,7 +30,7 @@ export class AppNotification {
   @Prop({ type: String, required: true, enum: KINDS }) kind!: AppNotificationKind;
   @Prop({ required: true, maxlength: 120 }) title!: string;
   @Prop({ required: true, maxlength: MAX_TEAM_TEXT }) body!: string;
-  @Prop({ required: true, enum: ['/drawing', '/chat', '/home', '/pairing'] })
+  @Prop({ required: true, enum: ['/drawing', '/chat', '/home', '/pairing', '/talk'] })
   targetRoute!: AppNotificationTargetRoute;
   @Prop({ type: Object, default: {} }) targetParams!: Record<string, string>;
   @Prop({ type: String }) entityId?: string;
