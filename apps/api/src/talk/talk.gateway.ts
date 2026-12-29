@@ -27,7 +27,7 @@ import {
   TalkPresence,
   TalkPresenceService,
 } from './talk-presence.service';
-import { TalkActionResult, TalkService } from './talk.service';
+import { TalkActionResult, TalkCall, TalkService } from './talk.service';
 import { parseVisitAction, parseVisitAnswer } from './talk-visits';
 
 // MessagesGateway checks the login token for every socket and sets userId.
@@ -368,6 +368,11 @@ export class TalkGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     return this.act(client, this.visitLimit, parseVisitAction(body), (userId, input) =>
       this.talk.leaveVisit(userId, input),
     );
+  }
+
+  /** To every open phone of the one who is called; an app from before this does not listen for it. */
+  tellCalled({ recipientId, call }: TalkCall): void {
+    this.server?.to(userRoom(recipientId)).emit('talk:called', call);
   }
 
   private async tellAboutFlower(userId: string, input: TalkActionInput): Promise<void> {

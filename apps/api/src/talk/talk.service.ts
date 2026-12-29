@@ -3,6 +3,7 @@ import { ForbiddenException, Inject, Injectable, OnModuleInit, Optional } from '
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { CouplesService } from '../couples/couples.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { callTag } from '../notifications/push-alerts';
 import { type LivingRoomId } from '../users/rooms';
 import { UsersService } from '../users/users.service';
 import { type AvatarLook } from '../users/wardrobe';
@@ -106,6 +107,15 @@ export interface PublicTalkState {
   knockAgainAt: Record<string, string>;
 }
 
+/** Pressed again within this time, it is the same call. The app shows its button again after as long. */
+export const CALL_AGAIN_MS = 30_000;
+export const CALL_LASTS_MS = 5 * 60_000;
+const MAX_REMEMBERED_CALLS = 5000;
+export type TalkCall = {
+  recipientId: string;
+  call: { coupleId: string; fromUserId: string; expiresAt: string };
+};
+
 export type TalkActionResult =
   | { ok: true; state: PublicTalkState; members: string[] }
   | { ok: false; code: 'NOT_CONNECTED' | 'WRONG_COUPLE' }
@@ -151,6 +161,9 @@ function toTalkMember(member: TalkMember): TalkMember {
 
 @Injectable()
 export class TalkService implements OnModuleInit {
+  /** When each person last called their partner to Talk. */
+  private readonly called = new Map<string, number>();
+
   constructor(
     private readonly couplesService: CouplesService,
     private readonly usersService: UsersService,
@@ -398,6 +411,41 @@ export class TalkService implements OnModuleInit {
       })
       .catch(() => undefined);
     return { recipientId, notification: told.notification, unreadCount: told.unreadCount };
+  }
+
+  /**
+   * "Come to Talk", to a partner who is not there: on their screen, and on their phone. Pressed again soon after,
+   * or for someone who is in Talk already, it tells nobody.
+   */
+  async callPartner(userId: string, now = new Date()): Promise<TalkCall | undefined> {
+    const couple = await this.connectedCouple(userId);
+    if (!couple) throw new ForbiddenException('Connect with a partner first');
+    const recipientId = couple.partner.id;
+    if ((await this.presence.presenceOf(recipientId, couple.id)).state === 'in_talk') {
+      return undefined;
+    }
+    // Nothing is waited for from here to where it is remembered: two at once are one call.
+    if (now.getTime() - (this.called.get(userId) ?? 0) < CALL_AGAIN_MS) return undefined;
+    this.called.delete(userId);
+    this.called.set(userId, now.getTime());
+    for (const oldest of this.called.keys()) {
+      if (this.called.size <= MAX_REMEMBERED_CALLS) break;
+      this.called.delete(oldest);
+    }
+    const expiresAt = new Date(now.getTime() + CALL_LASTS_MS);
+    void this.notifications
+      ?.sendAlertPush(recipientId, 'talk-call', {
+        alertId: `call:${couple.id}:${now.getTime()}`,
+        coupleId: couple.id,
+        route: '/talk',
+        tag: callTag(couple.id),
+        expiresAt,
+      })
+      .catch(() => undefined);
+    return {
+      recipientId,
+      call: { coupleId: couple.id, fromUserId: userId, expiresAt: expiresAt.toISOString() },
+    };
   }
 
   /** Answered: nothing is left to read about the knock. */

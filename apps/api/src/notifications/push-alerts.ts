@@ -67,6 +67,7 @@ export type AlertType =
   | 'invite-request'
   | 'connected'
   | 'draw-invite'
+  | 'talk-call'
   | 'warning'
   | 'news'
   | 'nudge';
@@ -125,6 +126,13 @@ export const ALERT_WORDS: Record<AlertType, AlertWords> = {
     body: 'Open Feelmii to join the canvas',
     ttlSeconds: 10 * 60,
   },
+  'talk-call': {
+    kind: 'messages',
+    channel: 'messages',
+    title: 'Come to Talk',
+    body: 'Your partner is calling you',
+    ttlSeconds: 5 * 60,
+  },
   warning: {
     kind: 'messages',
     channel: 'messages',
@@ -178,4 +186,5 @@ export const reactionTag = (coupleId: string): string => `reaction:${coupleId}`;
 export const inviteTag = (coupleId: string): string => `invite:${coupleId}`;
 export const connectedTag = (coupleId: string): string => `connected:${coupleId}`;
 export const drawTag = (coupleId: string): string => `draw:${coupleId}`;
+export const callTag = (coupleId: string): string => `call:${coupleId}`;
 export const reactionAlertId = (messageId: string): string => `reaction:${messageId}`;
