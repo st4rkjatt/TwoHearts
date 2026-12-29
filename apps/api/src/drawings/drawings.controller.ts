@@ -16,13 +16,14 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import { MessagesGateway } from '../messages/messages.gateway';
 import { PairMetrics } from '../metrics/pair-metrics';
 import { NotificationsService } from '../notifications/notifications.service';
-import { drawTag } from '../notifications/push-alerts';
+import { drawingReactionTag, drawTag } from '../notifications/push-alerts';
 import {
   CreateDrawingDto,
   ListDrawingsDto,
   MarkDrawingDeliveredDto,
   MarkDrawingDismissedDto,
   MarkDrawingOpenedDto,
+  ReactToDrawingDto,
 } from './drawing.dto';
 import { DrawingsService } from './drawings.service';
 
@@ -149,6 +150,54 @@ export class DrawingsController {
       this.gateway.broadcastNotificationRead(user.id, { entityId: id, unreadCount });
     } catch {
       // Keep drawing open resilient even if notification badge sync fails.
+    }
+    return { success: true, data: { drawing } };
+  }
+
+  /** One tap back to who drew it. Another emoji takes the place of the first and does not ring again. */
+  @Post(':id/reaction')
+  async react(
+    @CurrentUser() user: AuthenticatedRequestUser,
+    @Param('id') id: string,
+    @Body() input: ReactToDrawingDto,
+  ) {
+    const { drawing, changed } = await this.drawings.react(user, id, input.emoji);
+    if (changed) {
+      const { coupleId, senderUserId } = drawing;
+      this.gateway.broadcastDrawingReaction(coupleId, {
+        id,
+        fromUserId: user.id,
+        emoji: input.emoji ?? null,
+      });
+      if (input.emoji) {
+        this.metrics?.gesture(coupleId, user.id);
+        try {
+          const told = await this.notifications.notifyDrawingReaction({
+            recipientUserId: senderUserId,
+            actorUserId: user.id,
+            coupleId,
+            drawingId: id,
+            emoji: input.emoji,
+            title: drawing.title,
+          });
+          if (told.created) {
+            this.gateway.broadcastNotification(senderUserId, {
+              notification: told.notification,
+              unreadCount: told.unreadCount,
+            });
+            void this.notifications
+              .sendAlertPush(senderUserId, 'drawing-reaction', {
+                alertId: id,
+                coupleId,
+                route: `/drawing?drawingId=${encodeURIComponent(id)}&source=notification`,
+                tag: drawingReactionTag(coupleId),
+              })
+              .catch(() => undefined);
+          }
+        } catch {
+          // The reaction is kept and shown on the drawing itself.
+        }
+      }
     }
     return { success: true, data: { drawing } };
   }

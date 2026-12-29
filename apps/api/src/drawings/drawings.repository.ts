@@ -30,6 +30,9 @@ export type StoredDrawing = {
   overlayOutcome?: DrawingOverlayOutcome;
   openSource?: DrawingOpenSource;
   openCount: number;
+  appOnly?: boolean;
+  reaction?: string;
+  reactedAt?: Date;
 };
 export type CreateDrawing = Omit<
   StoredDrawing,
@@ -43,6 +46,8 @@ export type CreateDrawing = Omit<
   | 'overlayOutcome'
   | 'openSource'
   | 'openCount'
+  | 'reaction'
+  | 'reactedAt'
 >;
 export type DeliveryUpdateMeta = {
   channel?: DrawingDeliveryChannel;
@@ -70,7 +75,9 @@ export interface DrawingsRepository {
     clientDrawingId: string,
   ): Promise<StoredDrawing | undefined>;
   create(input: CreateDrawing): Promise<StoredDrawing>;
-  list(coupleId: string, limit: number, senderUserId?: string): Promise<StoredDrawing[]>;
+  list(coupleId: string, limit: number): Promise<StoredDrawing[]>;
+  /** The newest from this sender that may be seen on a lock screen. */
+  latestForLockScreen(coupleId: string, senderUserId: string): Promise<StoredDrawing | undefined>;
   findById(id: string): Promise<StoredDrawing | undefined>;
   markDelivered(
     id: string,
@@ -83,6 +90,7 @@ export interface DrawingsRepository {
     now: Date,
     meta?: DismissedUpdateMeta,
   ): Promise<StoredDrawing | undefined>;
+  setReaction(id: string, emoji: string | undefined, now: Date): Promise<StoredDrawing | undefined>;
   deleteById(id: string): Promise<boolean>;
   getAnalytics(coupleId: string): Promise<DrawingAnalyticsSummary>;
 }
@@ -130,6 +138,9 @@ function toStored(value: Drawing | Record<string, unknown>): StoredDrawing {
     ...(typeof raw.openSource === 'string'
       ? { openSource: raw.openSource as DrawingOpenSource }
       : {}),
+    ...(raw.appOnly === true ? { appOnly: true } : {}),
+    ...(typeof raw.reaction === 'string' ? { reaction: raw.reaction } : {}),
+    ...(raw.reactedAt instanceof Date ? { reactedAt: raw.reactedAt } : {}),
   };
 }
 
@@ -155,14 +166,18 @@ export class InMemoryDrawingsRepository implements DrawingsRepository {
     this.drawings.set(drawing.id, drawing);
     return drawing;
   }
-  async list(coupleId: string, limit: number, senderUserId?: string) {
+  async list(coupleId: string, limit: number) {
+    return this.newest(coupleId).slice(0, limit);
+  }
+  async latestForLockScreen(coupleId: string, senderUserId: string) {
+    return this.newest(coupleId).find(
+      (drawing) => drawing.senderUserId === senderUserId && !drawing.appOnly,
+    );
+  }
+  private newest(coupleId: string) {
     return [...this.drawings.values()]
-      .filter(
-        (drawing) =>
-          drawing.coupleId === coupleId && (!senderUserId || drawing.senderUserId === senderUserId),
-      )
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-      .slice(0, limit);
+      .filter((drawing) => drawing.coupleId === coupleId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   }
   async findById(id: string) {
     return this.drawings.get(id);
@@ -211,6 +226,17 @@ export class InMemoryDrawingsRepository implements DrawingsRepository {
     this.drawings.set(id, updated);
     return updated;
   }
+  async setReaction(id: string, emoji: string | undefined, now: Date) {
+    const drawing = this.drawings.get(id);
+    if (!drawing) return undefined;
+    const updated: StoredDrawing = {
+      ...drawing,
+      reaction: emoji,
+      reactedAt: emoji ? now : undefined,
+    };
+    this.drawings.set(id, updated);
+    return updated;
+  }
   async deleteById(id: string) {
     return this.drawings.delete(id);
   }
@@ -245,14 +271,22 @@ export class MongoDrawingsRepository implements DrawingsRepository {
   async create(input: CreateDrawing) {
     return toStored(await this.model.create(input));
   }
-  async list(coupleId: string, limit: number, senderUserId?: string) {
+  async list(coupleId: string, limit: number) {
     const values = await this.model
-      .find({ coupleId, ...(senderUserId ? { senderUserId } : {}) })
+      .find({ coupleId })
       .sort({ createdAt: -1, _id: -1 })
       .limit(limit)
       .lean()
       .exec();
     return values.map(toStored);
+  }
+  async latestForLockScreen(coupleId: string, senderUserId: string) {
+    const value = await this.model
+      .findOne({ coupleId, senderUserId, appOnly: { $ne: true } })
+      .sort({ createdAt: -1, _id: -1 })
+      .lean()
+      .exec();
+    return value ? toStored(value) : undefined;
   }
   async findById(id: string) {
     if (!isValidObjectId(id)) return undefined;
@@ -300,6 +334,20 @@ export class MongoDrawingsRepository implements DrawingsRepository {
       .findOneAndUpdate(
         { _id: id },
         { $set: setFields, $min: { deliveredAt: now, dismissedAt: now } },
+        { returnDocument: 'after' },
+      )
+      .lean()
+      .exec();
+    return value ? toStored(value) : undefined;
+  }
+  async setReaction(id: string, emoji: string | undefined, now: Date) {
+    if (!isValidObjectId(id)) return undefined;
+    const value = await this.model
+      .findOneAndUpdate(
+        { _id: id },
+        emoji
+          ? { $set: { reaction: emoji, reactedAt: now } }
+          : { $unset: { reaction: 1, reactedAt: 1 } },
         { returnDocument: 'after' },
       )
       .lean()

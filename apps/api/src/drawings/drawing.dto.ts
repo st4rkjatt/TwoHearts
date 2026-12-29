@@ -17,6 +17,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+import { DRAWING_REACTIONS, ONE_EMOJI, type DrawingReaction } from './drawing-extras';
 import type {
   DrawingDeliveryChannel,
   DrawingDismissSource,
@@ -35,6 +36,9 @@ export const OVERLAY_OUTCOMES = [
 export const OPEN_SOURCES = ['overlay', 'notification', 'pending_list', 'history'] as const;
 export const DISMISS_SOURCES = ['overlay', 'notification'] as const;
 
+/** A ready card has up to 60 lines of its own. The lock screen's ink (wallpaper-ink.ts) holds this many. */
+export const MAX_STROKES = 200;
+
 export class DrawingPointDto {
   @IsNumber() @Min(0) @Max(1) x!: number;
   @IsNumber() @Min(0) @Max(1) y!: number;
@@ -50,6 +54,8 @@ export class DrawingStrokeDto {
   @IsHexColor() color!: string;
   @IsNumber() @Min(1) @Max(32) width!: number;
   @IsOptional() @IsBoolean() eraser?: boolean;
+  /** A sticker at the first point, as large as the width says. */
+  @IsOptional() @IsString() @Matches(ONE_EMOJI) emoji?: string;
 }
 
 export class CreateDrawingDto {
@@ -57,11 +63,18 @@ export class CreateDrawingDto {
   @IsHexColor() backgroundColor!: string;
   @IsArray()
   @ArrayMinSize(1)
-  @ArrayMaxSize(100)
+  @ArrayMaxSize(MAX_STROKES)
   @ValidateNested({ each: true })
   @Type(() => DrawingStrokeDto)
   strokes!: DrawingStrokeDto[];
   @IsString() @Matches(/^[A-Za-z0-9_-]{16,64}$/) clientDrawingId!: string;
+  /** Never on the lock screen. */
+  @IsOptional() @IsBoolean() appOnly?: boolean;
+}
+
+export class ReactToDrawingDto {
+  /** Left out: the reaction is taken back. */
+  @IsOptional() @IsIn(DRAWING_REACTIONS) emoji?: DrawingReaction;
 }
 
 export class ListDrawingsDto {

@@ -76,7 +76,8 @@ describe('NotificationsService', () => {
       color: '#cb327a', width: 5, eraser: i === 99,
       points: i === 0 ? [{ x: .5, y: .5 }] : Array.from({ length: 100 }, (_, n) => ({ x: n / 99, y: 1 - n / 99 })),
     }));
-    const wire = encodeWallpaperInk(strokes);
+    const { ink: wire, stamps } = encodeWallpaperInk(strokes);
+    expect(stamps).toBeUndefined();
     expect(wire.length).toBeLessThanOrEqual(2880);
     const buf = Buffer.from(wire, 'base64');
     let pos = 0;
@@ -89,6 +90,42 @@ describe('NotificationsService', () => {
       expect([...buf.subarray(pos - 2, pos)]).toEqual(i ? [255, 0] : [128, 128]);
     }
     expect(pos).toBe(buf.length);
+  });
+
+  it('keeps the turns of a filled shape when there is too much for one push', () => {
+    const rows = Array.from({ length: 60 }, (_, i) => ({ x: [0.2, 0.8, 0.8, 0.2][i % 4]!, y: 0.2 + Math.floor(i / 2) / 60 }));
+    const curve = Array.from({ length: 700 }, (_, i) => ({ x: i / 699, y: 0.5 + Math.sin(i / 60) / 5 }));
+    const line = { color: '#199DAD', width: 9 };
+    const strokes = [
+      { ...line, points: rows },
+      ...Array.from({ length: 199 }, () => ({ ...line, points: curve.slice(0, 20) })),
+    ];
+    for (const some of [strokes.slice(0, 1).concat({ ...line, points: curve }, { ...line, points: curve }), strokes]) {
+      const { ink } = encodeWallpaperInk(some);
+      const buf = Buffer.from(ink, 'base64');
+      expect(buf.length).toBeLessThanOrEqual(2160);
+      expect(buf.readUInt16BE(4)).toBe(rows.length);
+      let lines = 0;
+      for (let pos = 0; pos < buf.length; lines++) pos += 6 + buf.readUInt16BE(pos + 4) * 2;
+      expect(lines).toBe(some.length);
+    }
+  });
+
+  it('sends emoji beside the ink, by the line they stand on, and stays within one message', () => {
+    const dot = { color: '#C13E6B', width: 9, points: [{ x: 0.5, y: 0.5 }] };
+    const { ink, stamps } = encodeWallpaperInk([
+      { ...dot, points: [] },
+      dot,
+      { ...dot, emoji: '❤️', points: [...dot.points, { x: 1, y: 1 }] },
+      dot,
+      { ...dot, emoji: '🌹' },
+    ]);
+    expect(stamps).toBe('1❤️,3🌹');
+    // Four dots of 8 bytes: what an app that knows no emoji still reads.
+    expect(Buffer.from(ink, 'base64')).toHaveLength(32);
+    const many = encodeWallpaperInk(Array.from({ length: 100 }, () => ({ ...dot, emoji: '👩‍❤️‍👨' })));
+    expect(Buffer.byteLength(many.stamps!)).toBeLessThanOrEqual(800);
+    expect(Buffer.from(many.ink, 'base64')).toHaveLength(many.stamps!.split(',').length * 8);
   });
 
   it('creates deduped inbox notifications with snippets, enforces ownership, and tracks unread counts', async () => {

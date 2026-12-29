@@ -68,6 +68,7 @@ export type AlertType =
   | 'connected'
   | 'draw-invite'
   | 'talk-call'
+  | 'drawing-reaction'
   | 'warning'
   | 'news'
   | 'nudge';
@@ -133,6 +134,13 @@ export const ALERT_WORDS: Record<AlertType, AlertWords> = {
     body: 'Your partner is calling you',
     ttlSeconds: 5 * 60,
   },
+  'drawing-reaction': {
+    kind: 'reactions',
+    channel: 'messages',
+    title: 'New reaction in Feelmii',
+    body: 'Open Feelmii to see it',
+    ttlSeconds: 24 * HOUR,
+  },
   warning: {
     kind: 'messages',
     channel: 'messages',
@@ -185,6 +193,8 @@ export const noteTag = (coupleId: string): string => `note:${coupleId}`;
 export const reactionTag = (coupleId: string): string => `reaction:${coupleId}`;
 export const inviteTag = (coupleId: string): string => `invite:${coupleId}`;
 export const connectedTag = (coupleId: string): string => `connected:${coupleId}`;
+/** Starts like the other reactions, so that a row of them makes one sound. */
+export const drawingReactionTag = (coupleId: string): string => `reaction:drawing:${coupleId}`;
 export const drawTag = (coupleId: string): string => `draw:${coupleId}`;
 export const callTag = (coupleId: string): string => `call:${coupleId}`;
 export const reactionAlertId = (messageId: string): string => `reaction:${messageId}`;

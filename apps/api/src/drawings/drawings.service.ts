@@ -63,7 +63,8 @@ export class DrawingsService {
     try {
       const drawing = await this.repository.create({
         ...input,
-        strokes: input.strokes as unknown as Array<Record<string, unknown>>,
+        // The database keeps a missing emoji as null, and a phone reads that as the word.
+        strokes: input.strokes.map(({ emoji, ...stroke }) => (emoji ? { ...stroke, emoji } : stroke)),
         coupleId: couple.id,
         senderUserId: user.id,
       });
@@ -99,7 +100,7 @@ export class DrawingsService {
   async latestForWallpaper(user: AuthenticatedRequestUser) {
     const couple = await this.couplesService.getMyCouple(user);
     if (couple?.status !== 'connected' || !couple.partner) return { coupleId: null, drawing: null };
-    const [drawing] = await this.repository.list(couple.id, 1, couple.partner.id);
+    const drawing = await this.repository.latestForLockScreen(couple.id, couple.partner.id);
     return { coupleId: couple.id, drawing: drawing ?? null };
   }
 
@@ -142,6 +143,15 @@ export class DrawingsService {
     const updated = await this.repository.markDismissed(id, new Date(), { overlayOutcome });
     if (!updated) throw new ForbiddenException('Drawing is not available');
     return updated;
+  }
+
+  /** Answers the partner's drawing with one emoji, another one, or none. */
+  async react(user: AuthenticatedRequestUser, id: string, emoji?: string) {
+    const drawing = await this.requireRecipientDrawing(user, id);
+    if (drawing.reaction === emoji) return { drawing, changed: false };
+    const updated = await this.repository.setReaction(id, emoji, new Date());
+    if (!updated) throw new ForbiddenException('Drawing is not available');
+    return { drawing: updated, changed: true };
   }
 
   async remove(user: AuthenticatedRequestUser, id: string): Promise<StoredDrawing> {

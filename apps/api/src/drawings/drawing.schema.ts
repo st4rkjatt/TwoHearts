@@ -32,6 +32,11 @@ export class Drawing {
   @Prop({ type: String, enum: ['overlay', 'notification', 'pending_list', 'history'] })
   openSource?: DrawingOpenSource;
   @Prop({ type: Number, default: 0 }) openCount!: number;
+  /** Only inside the app: kept off the lock screen, and out of the push. */
+  @Prop({ type: Boolean }) appOnly?: boolean;
+  /** What the partner answered it with. */
+  @Prop({ type: String, maxlength: 12 }) reaction?: string;
+  @Prop({ type: Date }) reactedAt?: Date;
 }
 
 export const DrawingSchema = SchemaFactory.createForClass(Drawing);

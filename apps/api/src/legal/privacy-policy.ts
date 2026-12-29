@@ -20,7 +20,7 @@ Feelmii is a private app for two people in a relationship. This page says what w
 - **Your partner:** which account yours is connected to, and since when.
 - **Feelings:** the moods and feelings you share, your mood of each day, your answers to the question of the day, hugs, gifts and other moments.
 - **Chat:** messages, love notes, photos, voice notes, files, reactions, and when a message was sent and seen.
-- **Drawings** you send, and whether they arrived and were opened.
+- **Drawings** you send, whether they arrived and were opened, and the emoji your partner answered with.
 - **When you are there:** whether you are online and when you were last seen.
 - **Blocks and reports:** whom you blocked, and the reports you send with the messages you chose to attach.
 - **Your agreement** to the terms of use: which version, and when.

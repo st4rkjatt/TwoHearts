@@ -1,11 +1,13 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 
 import { AuthenticatedRequestUser } from '../auth/auth.types';
 import { InMemoryCouplesRepository } from '../couples/couples.repository';
 import { CouplesService } from '../couples/couples.service';
 import { InMemoryUsersRepository } from '../users/users.repository';
 import { UsersService } from '../users/users.service';
-import { CreateDrawingDto } from './drawing.dto';
+import { CreateDrawingDto, DrawingStrokeDto } from './drawing.dto';
 import { InMemoryDrawingsRepository } from './drawings.repository';
 import { DrawingsService } from './drawings.service';
 
@@ -46,6 +48,63 @@ describe('DrawingsService', () => {
     };
     return { service, a, b, c, d, auth, input };
   };
+
+  it('keeps a drawing that is only for inside the app off the lock screen', async () => {
+    const { service, a, b, auth, input } = await setup();
+    const open = await service.create(auth(a), input);
+    const secret = await service.create(auth(a), {
+      ...input,
+      clientDrawingId: 'drawing-client-0002',
+      appOnly: true,
+    });
+    expect((await service.latestForWallpaper(auth(b))).drawing?.id).toBe(open.drawing.id);
+    expect((await service.list(auth(b))).find(({ id }) => id === secret.drawing.id)).toMatchObject({
+      appOnly: true,
+    });
+  });
+
+  it('keeps no empty emoji on a plain line: a phone would write the word null', async () => {
+    const { service, a, auth, input } = await setup();
+    const line = input.strokes[0]!;
+    const { drawing } = await service.create(auth(a), {
+      ...input,
+      strokes: [Object.assign(line, { emoji: undefined }), { ...line, emoji: '🌹' }],
+    });
+    expect(drawing.strokes[0]).not.toHaveProperty('emoji');
+    expect(drawing.strokes[1]).toMatchObject({ emoji: '🌹' });
+  });
+
+  it('lets only the one who got it react, with one emoji at a time', async () => {
+    const { service, a, b, c, auth, input } = await setup();
+    const { id } = (await service.create(auth(a), input)).drawing;
+    await expect(service.react(auth(a), id, '❤️')).rejects.toThrow(ForbiddenException);
+    await expect(service.react(auth(c), id, '❤️')).rejects.toThrow(ForbiddenException);
+    expect(await service.react(auth(b), id, '❤️')).toMatchObject({
+      changed: true,
+      drawing: { reaction: '❤️' },
+    });
+    expect(await service.react(auth(b), id, '❤️')).toMatchObject({ changed: false });
+    await service.react(auth(b), id, '🥺');
+    expect((await service.list(auth(a)))[0]).toMatchObject({ reaction: '🥺' });
+    await service.react(auth(b), id);
+    expect((await service.list(auth(a)))[0]!.reaction).toBeUndefined();
+  });
+
+  it('takes an emoji as a sticker and never a word', async () => {
+    const check = async (emoji: string) => {
+      const stroke = plainToInstance(DrawingStrokeDto, {
+        color: '#C13E6B',
+        width: 9,
+        points: [{ x: 0.5, y: 0.5 }],
+        emoji,
+      });
+      return (await validate(stroke)).length === 0;
+    };
+    for (const emoji of ['❤️', '🥺', '🌹', '👩‍❤️‍👨', '👍🏽', '☕'])
+      expect([emoji, await check(emoji)]).toEqual([emoji, true]);
+    for (const emoji of ['', 'love', '7', '❤️ you', '❤️'.repeat(9)])
+      expect([emoji, await check(emoji)]).toEqual([emoji, false]);
+  });
 
   it('returns the latest partner sketch for the lock screen, even after many outgoing drawings', async () => {
     const { service, a, b, c, auth, input } = await setup();

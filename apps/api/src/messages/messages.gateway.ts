@@ -12,6 +12,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
 
+import { ONE_EMOJI } from '../drawings/drawing-extras';
 import { CouplesService } from '../couples/couples.service';
 import { AuthTokenPayload } from '../auth/auth.types';
 import { MessageRateLimiter } from './message-rate-limiter';
@@ -508,6 +509,13 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
     this.server?.to(this.room(coupleId)).emit('drawing:deleted', { id: drawingId });
   }
 
+  broadcastDrawingReaction(
+    coupleId: string,
+    payload: { id: string; fromUserId: string; emoji: string | null },
+  ): void {
+    this.server?.to(this.room(coupleId)).emit('drawing:reaction', payload);
+  }
+
   private async emitDrawingPresence(coupleId: string, joiningClient?: AuthenticatedSocket) {
     const activeUsers = new Set<string>();
     if (this.server) {
@@ -669,6 +677,9 @@ export class MessagesGateway implements OnGatewayConnection, OnGatewayDisconnect
           width: value.width,
           points: value.points,
           ...(value.eraser === true ? { eraser: true } : {}),
+          ...(typeof value.emoji === 'string' && ONE_EMOJI.test(value.emoji)
+            ? { emoji: value.emoji }
+            : {}),
           ...(typeof value.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(value.id)
             ? { id: value.id }
             : {}),

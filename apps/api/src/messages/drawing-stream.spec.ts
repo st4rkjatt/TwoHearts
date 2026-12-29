@@ -48,6 +48,24 @@ function fixture() {
 }
 
 describe('drawing session protocol', () => {
+  it('passes a sticker on, and drops anything that is not an emoji', async () => {
+    const { gateway, phone } = fixture();
+    const a = phone('a');
+    await gateway.joinDrawing(a.client, stream);
+    const start = (emoji: string) =>
+      gateway.startLiveStroke(a.client, {
+        ...line,
+        stroke: { color: '#C13E6B', width: 9, points: [point], emoji },
+      });
+    await expect(start('🌹')).resolves.toEqual({ ok: true });
+    expect(a.emit).toHaveBeenLastCalledWith(
+      'drawing:live:start',
+      expect.objectContaining({ stroke: expect.objectContaining({ emoji: '🌹' }) }),
+    );
+    await start('read this');
+    expect(a.emit.mock.calls.at(-1)![1].stroke).not.toHaveProperty('emoji');
+  });
+
   it('negotiates incremental changes across every socket and preserves legacy joins', async () => {
     const { gateway, phone, emitPresence, inRoom } = fixture();
     const a = phone('a');

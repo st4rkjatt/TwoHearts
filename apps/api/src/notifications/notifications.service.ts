@@ -350,6 +350,33 @@ export class NotificationsService {
     return { ...result, unreadCount };
   }
 
+  /** Kept with the drawings and not with the reactions in Talk, which Talk itself marks as read. */
+  async notifyDrawingReaction(params: {
+    recipientUserId: string;
+    actorUserId: string;
+    coupleId: string;
+    drawingId: string;
+    emoji: string;
+    title: string;
+  }) {
+    const actorName = await this.actorLabel(params.actorUserId);
+    const snippet = formatSnippet(params.title, 60);
+    const result = await this.appNotifications.createIdempotent({
+      userId: params.recipientUserId,
+      coupleId: params.coupleId,
+      actorUserId: params.actorUserId,
+      kind: 'drawing',
+      title: `${actorName} reacted ${params.emoji}`,
+      body: snippet ? `On your drawing "${snippet}"` : 'On your drawing',
+      targetRoute: '/drawing',
+      targetParams: { drawingId: params.drawingId, source: 'notification' },
+      entityId: params.drawingId,
+      dedupeKey: `drawing-reaction:${params.drawingId}:${params.emoji}`,
+    });
+    const unreadCount = await this.appNotifications.countUnread(params.recipientUserId);
+    return { ...result, unreadCount };
+  }
+
   async notifyMessageSent(params: {
     recipientUserId: string;
     actorUserId: string;
@@ -635,6 +662,9 @@ export class NotificationsService {
       recipientId: recipientUserId,
       coupleId: drawing.coupleId,
     };
+    // Only inside the app: the phone hears that there is one, and gets no line of it.
+    if (drawing.appOnly)
+      return this.sendFcmDataPayload(recipientUserId, data, { kind: 'drawings' });
     return this.sendFcmDataPayload(
       recipientUserId,
       { ...data, preview: this.compactPreview(drawing.strokes) },
@@ -643,7 +673,7 @@ export class NotificationsService {
         wallpaper: () => ({
           ...data,
           createdAt: String(drawing.createdAt.getTime()),
-          ink: encodeWallpaperInk(drawing.strokes),
+          ...encodeWallpaperInk(drawing.strokes),
         }),
       },
     );

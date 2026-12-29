@@ -39,23 +39,40 @@ const alert = { alertId: 'm1', coupleId: 'c1', route: '/chat?messageId=m1', tag:
 describe('what leaves for the lock screen', () => {
   afterEach(() => jest.restoreAllMocks());
 
+  it('sends no line of a drawing that is only for inside the app, not even to a wallpaper', async () => {
+    const { service, pushed, phone } = build();
+    await phone('priya', 'a', { wallpaperOptIn: true });
+    const drawing = {
+      id: 'd1',
+      coupleId: 'c1',
+      createdAt: new Date(),
+      strokes: [{ color: '#C13E6B', width: 4, points: [{ x: 0.5, y: 0.5 }], emoji: '🌹' }],
+    };
+    await service.sendDrawing('priya', drawing as never);
+    await service.sendDrawing('priya', { ...drawing, id: 'd2', appOnly: true } as never);
+    expect(pushed[0]!.data).toMatchObject({ ink: expect.any(String), stamps: '0🌹' });
+    expect(pushed[1]!.data).toMatchObject({ kind: 'drawing-saved', drawingId: 'd2' });
+    for (const key of ['ink', 'stamps', 'preview']) expect(pushed[1]!.data).not.toHaveProperty(key);
+  });
+
   it('names the kind of thing and nothing a stranger could read', async () => {
     const { service, pushed, phone } = build();
     await phone('priya', 'a');
     await service.sendAlertPush('priya', 'message', alert);
     await service.sendAlertPush('priya', 'love-note', alert);
     await service.sendAlertPush('priya', 'reaction', alert);
+    await service.sendAlertPush('priya', 'drawing-reaction', alert);
     await service.alertInviteRequest('priya', 'c1', new Date(), new Date(Date.now() + 60_000));
     await service.alertConnected('priya', 'c1');
     await service.sendMoodCard('priya', { eventId: 'e1', coupleId: 'c1', actionType: 'mood' });
     await service.sendMoodCard('priya', { eventId: 'e2', coupleId: 'c1', actionType: 'rose' });
     await service.sendMoodCard('priya', { eventId: 'e3', coupleId: 'c1', actionType: 'knock' });
-    expect(pushed).toHaveLength(8);
+    expect(pushed).toHaveLength(9);
     expect(pushed[0]!.data).toMatchObject({
       title: 'New message in Feelmii',
       recipientId: 'priya',
     });
-    expect(pushed[3]!.data.title).toBe('Connection request received');
+    expect(pushed[4]!.data.title).toBe('Connection request received');
     for (const { data } of pushed) {
       expect(JSON.stringify(data)).not.toMatch(/angry|sad|hug|Aarav|matchCode|inviteCode|@/i);
       expect(Object.values(data).every((value) => typeof value === 'string')).toBe(true);
